@@ -9,9 +9,10 @@
 //
 // Before it writes anything, it checks what a slip in a release would
 // otherwise leave for the installed apps to find out, each of them refusing
-// the update: that the signature was made with the key whose public half the
-// app is built with, that it is the signature of this very archive, and that
-// it carries this version. The signature is one of minisign, as the Tauri
+// the update: that the key and the signature are written as the app reads
+// them, that the signature was made with the key whose public half the app
+// is built with, that it is the signature of this very archive, and that it
+// carries this version. The signature is one of minisign, as the Tauri
 // bundler makes them.
 
 import { createHash, createPublicKey, verify } from "node:crypto";
@@ -31,20 +32,74 @@ for (const name of ["archive", "signature", "key", "version", "url", "notes", "o
 }
 
 // Tauri keeps a key and a signature as minisign writes them, the whole file
-// in base64 once more.
-const lines = (file) =>
-  Buffer.from(readFileSync(file, "utf8").trim(), "base64").toString("utf8").split("\n");
+// in base64 once more. They are read here as an installed app reads them,
+// so that nothing passes here that the app would refuse.
+//
+// Base64 as the app takes it: the standard alphabet, the padding at the
+// end, and nothing else. Bytes have one such spelling, and anything else
+// is refused.
+function base64(text) {
+  const bytes = Buffer.from(text, "base64");
+  return bytes.toString("base64") === text ? bytes : undefined;
+}
 
-// A public key: two letters for the kind, eight bytes that name the key,
-// and the key itself.
-const publicKey = Buffer.from(lines(options.key)[1] ?? "", "base64");
-// A signature: the same two fields, and the signature itself. Under it, a
-// comment that is signed as well, and the signature over both.
-const [, first, comment = "", second] = lines(options.signature);
-const signature = Buffer.from(first ?? "", "base64");
-const overBoth = Buffer.from(second ?? "", "base64");
-if (publicKey.length !== 42 || signature.length !== 74 || overBoth.length !== 64) {
-  fail("the key or the signature is not in the form the Tauri bundler writes");
+// Lines as the app splits them: each ends at "\n", and a "\r" just before
+// it is not part of the line. The last line needs no "\n".
+function lines(text) {
+  const all = text.split("\n");
+  const last = all.pop();
+  const ended = all.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  return last === "" ? ended : [...ended, last];
+}
+
+// The lines inside one of the two files, or none if it is not base64 of
+// UTF-8 text.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function linesIn(text) {
+  const bytes = base64(text);
+  if (!bytes) return [];
+  try {
+    return lines(utf8.decode(bytes));
+  } catch {
+    return [];
+  }
+}
+
+// What the app is built with, and what latest.json will say: the two files
+// as they are, without the space around them.
+const keyFile = readFileSync(options.key, "utf8").trim();
+const signatureFile = readFileSync(options.signature, "utf8").trim();
+
+// A public key: a comment that nobody signed, and under it two letters for
+// the kind, eight bytes that name the key, and the key itself. The app
+// takes "Ed" and "ED" for the kind.
+const [, keyLine] = linesIn(keyFile);
+const publicKey = base64(keyLine ?? "");
+if (publicKey?.length !== 42 || !["Ed", "ED"].includes(publicKey.toString("latin1", 0, 2))) {
+  fail(
+    `${options.key} is not a key in the form the Tauri bundler writes. ` +
+      "Installed apps would refuse it.",
+  );
+}
+// A signature: a comment that nobody signed; the same two fields as in the
+// key, and the signature itself; a comment that is signed as well, after
+// the words "trusted comment: "; and the signature over both. "ED" signs a
+// hash of the file, which is what is made today; "Ed" signed the file
+// itself, and the app still takes it.
+const [, first, comment, second] = linesIn(signatureFile);
+const signature = base64(first ?? "");
+const overBoth = base64(second ?? "");
+const prefix = "trusted comment: ";
+if (
+  signature?.length !== 74 ||
+  overBoth?.length !== 64 ||
+  !comment?.startsWith(prefix) ||
+  !["Ed", "ED"].includes(signature.toString("latin1", 0, 2))
+) {
+  fail(
+    `${options.signature} is not a signature in the form the Tauri bundler writes. ` +
+      "Installed apps would refuse it.",
+  );
 }
 if (!publicKey.subarray(2, 10).equals(signature.subarray(2, 10))) {
   fail(
@@ -60,16 +115,14 @@ const key = createPublicKey({
   type: "spki",
 });
 const archive = readFileSync(options.archive);
-// "ED" signs a hash of the file, which is what is made today; "Ed" signed
-// the file itself.
 const signed =
-  signature.subarray(0, 2).toString("latin1") === "ED"
+  signature.toString("latin1", 0, 2) === "ED"
     ? createHash("blake2b512").update(archive).digest()
     : archive;
 if (!verify(null, signed, key, signature.subarray(10))) {
   fail(`the signature is not one of ${options.archive}`);
 }
-const said = comment.replace(/^trusted comment: /, "");
+const said = comment.slice(prefix.length);
 if (!verify(null, Buffer.concat([signature.subarray(10), Buffer.from(said)]), key, overBoth)) {
   fail("the comment of the signature is not the one that was signed");
 }
@@ -89,7 +142,7 @@ const manifest = {
   pub_date: new Date().toISOString(),
   platforms: {
     "darwin-aarch64": {
-      signature: readFileSync(options.signature, "utf8").trim(),
+      signature: signatureFile,
       url: options.url,
     },
   },

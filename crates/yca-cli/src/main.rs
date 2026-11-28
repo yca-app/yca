@@ -2593,8 +2593,8 @@ fn free_for_a_certificate(out: &Path) -> Result<()> {
                 return Err(e).with_context(|| format!("could not look into {}", out.display()));
             }
             Ok(_) => bail!(
-                "{} already holds {name}, a file of an earlier certificate, and yca writes \
-                 over none of them. Move the old files away, or name another directory with --out",
+                "{} already holds {name} from an earlier certificate, and yca does not write \
+                 over it. Move the old files away, or name another directory with --out",
                 out.display()
             ),
         }

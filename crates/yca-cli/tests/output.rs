@@ -76,8 +76,14 @@ fn the_files_of_an_earlier_certificate_are_not_written_over() {
     for form in ["fullchain", "separate"] {
         let (ok, said) = demo(dir.path(), &["--out", "first/certificate", "--files", form]);
         assert!(!ok, "{said}");
-        assert!(said.contains("already holds private-key.key"), "{said}");
-        assert!(said.contains("--out"), "{said}");
+        assert!(
+            said.contains(
+                "already holds private-key.key from an earlier certificate, \
+                 and yca does not write over it. Move the old files away, \
+                 or name another directory with --out"
+            ),
+            "{said}"
+        );
         assert_eq!(fs::read(out.join("private-key.key")).unwrap(), key);
         assert_eq!(fs::read(out.join("fullchain.crt")).unwrap(), chain);
         assert!(!out.join("certificate.crt").exists());

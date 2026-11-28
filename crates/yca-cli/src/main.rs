@@ -1917,12 +1917,7 @@ fn init_issuing(
     if let Some(store) = &mut store {
         replaced = store
             .set_issuing_in_place_of(issuing.certificate_der(), serial, in_place_of.as_deref())
-            .with_context(|| {
-                format!(
-                    "the issuing CA was created on YubiKey {serial}, but was not entered into \
-                     the workspace. `yca adopt` enters an issuing CA from a connected YubiKey"
-                )
-            })?;
+            .with_context(|| not_entered(serial, in_place_of.is_some(), revoke_old))?;
         if let Some(attestation) = &attestation {
             store.save_attestation(CaRole::Issuing, attestation)?;
         }
@@ -1963,6 +1958,30 @@ fn init_issuing(
         ),
         // The workspace has both, and nothing is written beside it.
         None => Ok(()),
+    }
+}
+
+/// What is said where a new issuing CA was made on its YubiKey and then
+/// could not be entered into the workspace: how to enter it from there.
+/// `yca adopt` enters an issuing CA only where the workspace has none, so
+/// one that was to take the place of another needs --replace-issuing, and
+/// the revocation of the old one that was asked for has to be asked for
+/// again.
+fn not_entered(serial: u32, replacing: bool, revoke_old: bool) -> String {
+    let made = format!(
+        "the issuing CA was created on YubiKey {serial}, but was not entered into the workspace"
+    );
+    match (replacing, revoke_old) {
+        (false, _) => format!("{made}. `yca adopt` enters an issuing CA from a connected YubiKey"),
+        (true, false) => format!(
+            "{made}. `yca adopt --replace-issuing --issuing-device {serial}` enters it in place of \
+             the workspace's issuing CA"
+        ),
+        (true, true) => format!(
+            "{made}. `yca adopt --replace-issuing --issuing-device {serial}` enters it in place of \
+             the workspace's issuing CA, and `yca revoke-ca` then marks the one it replaced as \
+             revoked"
+        ),
     }
 }
 
@@ -2755,5 +2774,25 @@ mod tests {
                 NewCaGoes::Workspace(_) => panic!("there is no workspace"),
             }
         }
+    }
+
+    #[test]
+    fn a_new_issuing_ca_that_was_not_entered_is_entered_the_way_the_error_says() {
+        // The first issuing CA of a workspace: `yca adopt` enters it.
+        let first = not_entered(5, false, false);
+        assert!(first.contains("`yca adopt` enters"), "{first}");
+        assert!(!first.contains("--replace-issuing"), "{first}");
+        // One that was to replace another: `yca adopt` alone would refuse,
+        // because the workspace has an issuing CA.
+        let replacing = not_entered(5, true, false);
+        assert!(
+            replacing.contains("`yca adopt --replace-issuing --issuing-device 5`"),
+            "{replacing}"
+        );
+        assert!(!replacing.contains("revoke-ca"), "{replacing}");
+        // And the old one was to be revoked: that is said too.
+        let revoking = not_entered(5, true, true);
+        assert!(revoking.contains("--replace-issuing"), "{revoking}");
+        assert!(revoking.contains("`yca revoke-ca`"), "{revoking}");
     }
 }

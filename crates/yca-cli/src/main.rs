@@ -1265,7 +1265,13 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
         }
         (only, _) => only.flatten(),
     };
-    let groups = store.groups();
+    // A group is named in the register, which other programs can write
+    // to, so what cannot be seen in its name is written out.
+    let groups: Vec<String> = store
+        .groups()
+        .iter()
+        .map(|group| yca_core::with_hidden_shown(group))
+        .collect();
     // The column is only there for a workspace that has groups.
     let group_width = match (&only, groups.is_empty()) {
         (None, false) => {
@@ -1301,9 +1307,9 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
                 CaRole::Issuing => "issuing",
             },
             match (&record.group, group_width) {
-                (_, 0) => "",
-                (Some(group), _) => group.as_str(),
-                (None, _) => "-",
+                (_, 0) => String::new(),
+                (Some(group), _) => yca_core::with_hidden_shown(group),
+                (None, _) => "-".to_owned(),
             },
             shown_names(&record.names),
             match &record.replaces {
@@ -1419,7 +1425,7 @@ fn group(dir: &Path, serials: &[String], name: Option<&str>) -> Result<()> {
             short(&record.serial),
             shown_names(&record.names),
             match &record.group {
-                Some(group) => format!("group \"{group}\""),
+                Some(group) => format!("group \"{}\"", yca_core::with_hidden_shown(group)),
                 None => "no group".to_owned(),
             }
         );

@@ -2130,11 +2130,18 @@ fn check_register(meta: &Meta, index: &Index) -> Result<(), Error> {
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     };
     // A serial number is twenty bytes at most, and one more where its
-    // first bit would make it negative.
+    // first bit would make it negative. That of a certificate that was
+    // replaced is shown beside the one that replaced it.
     let serials = index
         .certificates
         .iter()
         .map(|record| &record.serial)
+        .chain(
+            index
+                .certificates
+                .iter()
+                .filter_map(|record| record.replaces.as_ref()),
+        )
         .chain(index.revocations.iter().map(|kept| &kept.serial));
     for serial in serials {
         if !hexadecimal(serial, 42) {

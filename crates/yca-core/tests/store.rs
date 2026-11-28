@@ -2573,6 +2573,36 @@ fn a_register_whose_serial_numbers_lead_elsewhere_is_refused() {
 }
 
 #[test]
+fn a_register_whose_replaced_certificate_has_no_serial_number_is_refused() {
+    let mut pki = pki();
+    let serial = issue_into(&mut pki, "nas.home.example", None);
+    let index = pki.store.dir().join("index.toml");
+    let text = fs::read_to_string(&index).unwrap();
+    let with_replaced = |replaced: &str| {
+        text.replace(
+            &format!("serial = \"{serial}\""),
+            &format!("serial = \"{serial}\"\nreplaces = \"{replaced}\""),
+        )
+    };
+    // One that is a serial number is read as before.
+    fs::write(&index, with_replaced("0abc")).unwrap();
+    let store = Store::open(pki.store.dir()).unwrap();
+    assert_eq!(
+        store.find(&serial).unwrap().replaces.as_deref(),
+        Some("0abc")
+    );
+    // `yca list` shows the first twelve bytes of it, and fell over where
+    // the twelfth was in the middle of a letter.
+    for replaced in ["aaaaaaaaaaaé", "../../outside", "", "AB12"] {
+        fs::write(&index, with_replaced(replaced)).unwrap();
+        assert!(
+            matches!(Store::open(pki.store.dir()), Err(Error::Store(_))),
+            "{replaced}"
+        );
+    }
+}
+
+#[test]
 fn a_register_that_was_changed_after_it_was_opened_is_refused_as_well() {
     let mut pki = pki();
     let serial = issue_into(&mut pki, "nas.home.example", None);

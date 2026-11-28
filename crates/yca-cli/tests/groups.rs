@@ -176,6 +176,28 @@ fn a_mistyped_serial_number_moves_nothing() {
 }
 
 #[test]
+fn a_group_is_listed_with_what_cannot_be_seen_in_its_name_written_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    workspace(&path);
+    // The register is a file that other programs can write to. A group
+    // named with an escape sequence cleared the terminal when it was
+    // listed, and could redraw what was listed before it.
+    let index = path.join("index.toml");
+    let text = std::fs::read_to_string(&index).unwrap();
+    assert!(text.contains("group = \"Acme Ltd\""));
+    std::fs::write(
+        &index,
+        text.replace("group = \"Acme Ltd\"", "group = \"Acme\\u001b[2J Ltd\""),
+    )
+    .unwrap();
+    let (fine, printed) = yca(&["list", "--store", path.to_str().unwrap()]);
+    assert!(fine, "{printed}");
+    assert!(!printed.contains('\u{1b}'), "{printed:?}");
+    assert!(printed.contains("Acme\\u{001b}[2J Ltd"), "{printed}");
+}
+
+#[test]
 fn a_list_for_a_script_keeps_to_the_group_that_was_asked_for() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace");

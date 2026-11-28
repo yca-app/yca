@@ -460,6 +460,11 @@ export default function App() {
   seen.current = { occupied, resting };
   // Whether a request is being worked out this very moment.
   const working = useRef(false);
+  // The request that is being worked out, and whether its program has gone
+  // meanwhile. It is in no queue and has no dialog yet, so nothing else
+  // would notice; and for a workspace that is to be started, working it
+  // out means looking at the YubiKeys, which can take a while.
+  const preparing = useRef<{ id: string; gone: boolean } | null>(null);
 
   // Puts one request before the person. Says whether a dialog came of it.
   const putBefore = useRef<(request: AgentRequest) => Promise<boolean>>(async () => false);
@@ -629,8 +634,11 @@ export default function App() {
       }
     }
     if (aboutOne && !workspace) return failed(t.agent.noWorkspace);
-    // Working it out took a moment, and the person may have started on
-    // something of their own meanwhile. Then it goes back to wait.
+    // Working it out took a moment. Its program may have gone meanwhile:
+    // then nobody waits for what it asked, and the question is not put.
+    if (preparing.current?.id === id && preparing.current.gone) return false;
+    // And the person may have started on something of their own meanwhile.
+    // Then it goes back to wait.
     if (seen.current.occupied) {
       waiting.current.unshift(request);
       reply({ state: "queued" });
@@ -655,7 +663,12 @@ export default function App() {
       while (!seen.current.occupied) {
         const request = waiting.current.shift();
         if (!request) break;
-        if (await putBefore.current(request)) break;
+        preparing.current = { id: request.id, gone: false };
+        try {
+          if (await putBefore.current(request)) break;
+        } finally {
+          preparing.current = null;
+        }
       }
     } finally {
       working.current = false;
@@ -672,6 +685,7 @@ export default function App() {
   // person confirmed is being done.
   const forget = useRef<(id: string) => void>(() => {});
   forget.current = (id) => {
+    if (preparing.current?.id === id) preparing.current.gone = true;
     const at = waiting.current.findIndex((request) => request.id === id);
     if (at >= 0) {
       waiting.current.splice(at, 1);

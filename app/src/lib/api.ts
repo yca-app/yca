@@ -508,7 +508,7 @@ export const api = {
     handler: (request: AgentRequest) => void,
     gone: (id: string) => void,
   ): Promise<() => void> => {
-    if (!inApp) return sample.agentRequests(handler);
+    if (!inApp) return sample.agentRequests(handler, gone);
     const stopRequests = await listen<AgentRequest>("yca://agent-request", (event) =>
       handler(event.payload),
     );
@@ -1052,9 +1052,13 @@ const sample = {
   readRequest: async (): Promise<{ names: string[] }> => ({
     names: ["switch.home.example", "192.168.1.30"],
   }),
-  // `?ask=issue`, `reissue`, `list`, `delete`, `request` or `setup` in the
-  // address has a program ask for that a moment after the page is up.
-  agentRequests: (handler: (request: AgentRequest) => void): (() => void) => {
+  // `?ask=issue`, `reissue`, `list`, `delete`, `request`, `setup` or
+  // `adopt` in the address has a program ask for that a moment after the
+  // page is up. `&gone=200` has it hang up that many milliseconds later.
+  agentRequests: (
+    handler: (request: AgentRequest) => void,
+    gone: (id: string) => void,
+  ): (() => void) => {
     const kind = new URLSearchParams(window.location.search).get("ask");
     const asks: Record<string, AgentAsk> = {
       issue: {
@@ -1092,20 +1096,31 @@ const sample = {
     };
     // Several, separated by commas, come one right after the other.
     const wanted = (kind ?? "").split(",").flatMap((name) => (asks[name] ? [asks[name]] : []));
-    const timer = window.setTimeout(
-      () =>
-        wanted.forEach((ask, index) =>
-          handler({
-            id: `preview-${index + 1}`,
-            from: "Claude Code",
-            // A workspace that is to be started names where it goes.
-            workspace: ask.kind === "adopt" ? `${previewWorkspace} 2` : null,
-            ask,
-          }),
+    const goneAfter = Number(new URLSearchParams(window.location.search).get("gone") ?? NaN);
+    const timers = [
+      window.setTimeout(
+        () =>
+          wanted.forEach((ask, index) =>
+            handler({
+              id: `preview-${index + 1}`,
+              from: "Claude Code",
+              // A workspace that is to be started names where it goes.
+              workspace: ask.kind === "adopt" ? `${previewWorkspace} 2` : null,
+              ask,
+            }),
+          ),
+        800,
+      ),
+    ];
+    if (Number.isFinite(goneAfter)) {
+      timers.push(
+        window.setTimeout(
+          () => wanted.forEach((_, index) => gone(`preview-${index + 1}`)),
+          800 + goneAfter,
         ),
-      800,
-    );
-    return () => window.clearTimeout(timer);
+      );
+    }
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
   },
   agentAnswer: async (id: string, reply: AgentReply): Promise<void> => {
     console.info("answer to the program", id, JSON.stringify(reply));
@@ -1359,6 +1374,8 @@ const sample = {
     rootDevice: number | null,
     issuingDevice: number | null,
   ): Promise<AdoptionKeys> => {
+    // The app looks at the YubiKeys for this, which takes a moment.
+    await pause(400);
     const keys = (await sample.devices()).usable;
     const roots = keys.filter((key) => key.ca?.role === "root");
     const root = rootDevice === null ? roots[0] : roots.find((key) => key.serial === rootDevice);

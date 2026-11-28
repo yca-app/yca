@@ -6495,6 +6495,7 @@ dependencies = [
 name = "yca-app"
 version = "1.0.2"
 dependencies = [
+ "rcgen",
  "serde",
  "serde_json",
  "tauri",

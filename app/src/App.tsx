@@ -39,6 +39,7 @@ import {
   type AdoptionKeys,
   type AgentReply,
   type AgentRequest,
+  type ReadRequest,
   type CaRole,
   type Certificate,
   type Device,
@@ -522,18 +523,20 @@ export default function App() {
           });
         break;
       case "sign-request": {
-        let names = wanted.names;
+        // Read once, here: what the dialog shows of it and what is signed
+        // is this reading, whatever the file holds by then.
+        let read: ReadRequest;
         try {
-          const read = await api.readRequest(wanted.csrPath);
-          if (names.length === 0) names = read.names;
+          read = await api.readRequest(wanted.csrPath);
         } catch (reason) {
           return failed(String(reason));
         }
+        const names = wanted.names.length > 0 ? wanted.names : read.names;
         show = () =>
           startTask({
             kind: "new",
             group: wanted.group,
-            asked: { ...wanted, names, id, from, answer: reply },
+            asked: { ...wanted, names, read, id, from, answer: reply },
           });
         break;
       }

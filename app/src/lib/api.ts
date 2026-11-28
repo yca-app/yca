@@ -252,11 +252,20 @@ export interface IssuingAddition {
   revokeReplaced: boolean;
 }
 
+/** A device's request as it was read: the names it suggests, the request
+ *  itself, which is what is signed, and the fingerprint of its key. */
+export interface ReadRequest {
+  names: string[];
+  request: string;
+  keySha256: string;
+}
+
 /** Signing the request a device made for its own key. */
 export interface SignRequest {
   pkiPath: string;
-  /** The request file (CSR) the device made. */
-  csrPath: string;
+  /** The request (CSR) the device made, in PEM form, as `readRequest` read
+   *  it and the dialog showed it. */
+  request: string;
   profile: Profile;
   names: string[];
   /** Never `p12`: the key stays in the device. */
@@ -591,7 +600,7 @@ export const api = {
   checkNames: (profile: Profile, names: string[]): Promise<void> =>
     inApp ? invoke("check_names", { profile, names }) : sample.checkNames(profile, names),
   /** What a device's request asks for. Rejects if the file is no request. */
-  readRequest: (path: string): Promise<{ names: string[] }> =>
+  readRequest: (path: string): Promise<ReadRequest> =>
     inApp ? invoke("read_request", { path }) : sample.readRequest(),
   /**
    * Issues a certificate for the key in a device's request. Rejects with
@@ -1062,8 +1071,11 @@ const sample = {
       throw `"${wrong}" is not a host name or an IP address: write one such as nas.example.com, *.example.com or 192.168.1.20, without https://, a port or a path`;
     }
   },
-  readRequest: async (): Promise<{ names: string[] }> => ({
+  readRequest: async (): Promise<ReadRequest> => ({
     names: ["switch.home.example", "192.168.1.30"],
+    request: "-----BEGIN CERTIFICATE REQUEST-----\n-----END CERTIFICATE REQUEST-----\n",
+    keySha256:
+      "5B 1E 0C 7A 92 D4 3F 68 E1 07 AC 5D 29 B3 F0 46 8E 71 C2 0B D9 34 6A F5 18 C7 E2 93 4D 0A B6 7F",
   }),
   // `?ask=issue`, `reissue`, `list`, `delete`, `request`, `setup` or
   // `adopt` in the address has a program ask for that a moment after the

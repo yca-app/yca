@@ -42,6 +42,7 @@ import {
   type KeyKind,
   type Pki,
   type Profile,
+  type ReadRequest,
 } from "@/lib/api";
 import { profileIcon, profiles } from "@/lib/profiles";
 import { commonName, formatDate, t } from "@/lib/text";
@@ -98,8 +99,10 @@ export interface Asked {
   key?: KeyKind;
   p12Compatible?: boolean;
   signWithRoot?: boolean;
-  /** The request file of a device that keeps its own key. */
+  /** The request file of a device that keeps its own key, and what was
+   *  read of it before the dialog came up. */
   csrPath?: string;
+  read?: ReadRequest;
   revokeOld?: boolean;
   /** Tells the program how it ended. */
   answer: (reply: AgentReply) => void;
@@ -194,8 +197,11 @@ export function SigningDialog({
   const [p12Compatible, setP12Compatible] = useState(false);
   // The group a new certificate is sorted into; none unless one is named.
   const [group, setGroup] = useState<string | null>(null);
-  // The request file of a device that made its own key, once chosen.
+  // The request file of a device that made its own key, once chosen, and
+  // what was read of it then. What is signed is that reading: the file can
+  // hold another request by the time the PIN is typed.
   const [requestPath, setRequestPath] = useState<string | null>(null);
+  const [requestRead, setRequestRead] = useState<ReadRequest | null>(null);
   const [pin, setPin] = useState("");
   const [touching, setTouching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -217,6 +223,7 @@ export function SigningDialog({
     setP12Compatible(false);
     setGroup(task.kind === "new" ? (task.group ?? null) : null);
     setRequestPath(null);
+    setRequestRead(null);
     setPin("");
     setTouching(false);
     setError(null);
@@ -235,6 +242,7 @@ export function SigningDialog({
     setP12Compatible(asked.p12Compatible ?? false);
     setSignWithRoot(asked.signWithRoot ?? false);
     setRequestPath(asked.csrPath ?? null);
+    setRequestRead(asked.read ?? null);
     if (asked.revokeOld !== undefined) setRevokeOld(asked.revokeOld);
     // Whatever is not as usual is in plain sight, not folded away.
     setShowOptions(
@@ -340,9 +348,10 @@ export function SigningDialog({
     const path = await api.pickRequestFile(t.requestPick);
     if (!path) return;
     try {
-      const asked = await api.readRequest(path);
+      const read = await api.readRequest(path);
       setRequestPath(path);
-      if (asked.names.length > 0) setNames(asked.names.join(", "));
+      setRequestRead(read);
+      if (read.names.length > 0) setNames(read.names.join(", "));
       setError(null);
     } catch (reason) {
       setError(String(reason));
@@ -411,7 +420,9 @@ export function SigningDialog({
               ? await api.signRequest(
                   {
                     pkiPath: pki.path,
-                    csrPath: requestPath,
+                    // What was read and shown. Without a reading there is
+                    // nothing to sign, and the app refuses an empty one.
+                    request: requestRead?.request ?? "",
                     profile,
                     names: nameList,
                     // Nothing goes into one file where there is no key.
@@ -659,9 +670,13 @@ export function SigningDialog({
                     <Checkbox
                       className="mt-0.5"
                       checked={requestPath !== null}
-                      onCheckedChange={(checked) =>
-                        checked === true ? void chooseRequest() : setRequestPath(null)
-                      }
+                      onCheckedChange={(checked) => {
+                        if (checked === true) void chooseRequest();
+                        else {
+                          setRequestPath(null);
+                          setRequestRead(null);
+                        }
+                      }}
                     />
                     <span>
                       <span className="block">{t.ownKey}</span>
@@ -681,6 +696,17 @@ export function SigningDialog({
                       >
                         {t.requestChange}
                       </button>
+                    </p>
+                  )}
+                  {/* Which key it is for: what tells this request from
+                      another with the same names. All of it, to select and
+                      compare, as the trust dialog shows a fingerprint. */}
+                  {requestRead !== null && (
+                    <p className="mt-1 ml-[23px] text-xs text-muted-foreground">
+                      {t.requestKey}{" "}
+                      {/* Set to the top of its line: on the baseline the other
+                          font's would make each line half a pixel taller. */}
+                      <span className="selectable align-top font-mono">{requestRead.keySha256}</span>
                     </p>
                   )}
                 </div>

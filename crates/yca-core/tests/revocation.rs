@@ -598,6 +598,41 @@ fn a_pipe_is_not_waited_on_for_a_request() {
 }
 
 #[test]
+fn a_request_is_kept_as_it_was_read_with_the_fingerprint_of_its_key() {
+    use sha2::Digest;
+
+    // Two requests with the same names, each for a key of its own. What
+    // tells them apart is the key.
+    let wanted = rcgen::CertificateParams::new(vec!["switch.example".to_owned()]).unwrap();
+    let (first_key, second_key) = (key(), key());
+    let first = wanted.serialize_request(&first_key).unwrap();
+    let second = wanted.serialize_request(&second_key).unwrap();
+
+    let read = SigningRequest::parse(first.pem().unwrap().as_bytes()).unwrap();
+    let other = SigningRequest::parse(second.der()).unwrap();
+    assert_eq!(read.names(), other.names());
+    assert_ne!(read.key_sha256(), other.key_sha256());
+
+    // The fingerprint is that of the key the certificate will hold.
+    let spki = yca_core::PublicKeyData::subject_public_key_info(&first_key);
+    let expected: Vec<String> = sha2::Sha256::digest(&spki)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    assert_eq!(read.key_sha256(), expected.join(" "));
+
+    // What was read can be handed on and read again as the same request,
+    // without whatever followed it in the file.
+    let mut with_more = first.der().to_vec();
+    with_more.extend_from_slice(b"and something after it");
+    let kept = SigningRequest::parse(&with_more).unwrap().pem();
+    assert!(kept.starts_with("-----BEGIN CERTIFICATE REQUEST-----"));
+    let again = SigningRequest::parse(kept.as_bytes()).unwrap();
+    assert_eq!(again.key_sha256(), read.key_sha256());
+    assert_eq!(again.names(), read.names());
+}
+
+#[test]
 fn a_request_without_alternative_names_falls_back_to_its_common_name() {
     let mut wanted = rcgen::CertificateParams::default();
     wanted.distinguished_name = rcgen::DistinguishedName::new();

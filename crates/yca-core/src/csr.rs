@@ -11,8 +11,9 @@ use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::prelude::FromDer;
 use x509_parser::public_key::PublicKey;
 
+use crate::authority::encode_pem_as;
 use crate::bounded::{Unread, read_ordinary_file};
-use crate::{Authority, Error, IssuedCertificate, LeafRequest};
+use crate::{Authority, Error, IssuedCertificate, LeafRequest, sha256_fingerprint};
 
 /// RSA keys below this size are refused; current platforms reject them.
 const MIN_RSA_BITS: usize = 2048;
@@ -28,7 +29,12 @@ const LARGEST_REQUEST_FILE: u64 = 64 * 1024;
 /// everything else come from the profile, never from the request.
 #[derive(Debug, Clone)]
 pub struct SigningRequest {
+    /// The request as it was read, for signing what was shown and nothing
+    /// that took its place in the file since.
+    der: Vec<u8>,
     public_key: SubjectPublicKeyInfo,
+    /// The SHA-256 fingerprint of the key it asks a certificate for.
+    key_sha256: String,
     names: Vec<String>,
 }
 
@@ -67,7 +73,7 @@ impl SigningRequest {
                 .into_contents(),
             _ => input.to_vec(),
         };
-        let (_, request) = X509CertificationRequest::from_der(&der)
+        let (rest, request) = X509CertificationRequest::from_der(&der)
             .map_err(|_| Error::InvalidRequest("not a certificate request".to_owned()))?;
         request.verify_signature().map_err(|_| {
             Error::InvalidRequest(
@@ -89,6 +95,7 @@ impl SigningRequest {
         let public_key = SubjectPublicKeyInfo::from_der(info.subject_pki.raw).map_err(|_| {
             Error::InvalidRequest("the request uses an unsupported key type".to_owned())
         })?;
+        let key_sha256 = sha256_fingerprint(info.subject_pki.raw);
 
         let mut names = Vec::new();
         for extension in request.requested_extensions().into_iter().flatten() {
@@ -107,7 +114,27 @@ impl SigningRequest {
         }
         names.dedup();
 
-        Ok(Self { public_key, names })
+        Ok(Self {
+            // The request alone, without whatever followed it in the file.
+            der: der[..der.len() - rest.len()].to_vec(),
+            public_key,
+            key_sha256,
+            names,
+        })
+    }
+
+    /// The request as it was read, in PEM form: what is handed on to be
+    /// signed once a person has seen it, instead of the file, which can
+    /// hold another request by then.
+    pub fn pem(&self) -> String {
+        encode_pem_as("CERTIFICATE REQUEST", &self.der)
+    }
+
+    /// The SHA-256 fingerprint of the key the request asks a certificate
+    /// for, as hex in pairs: what tells one request from another with the
+    /// same names.
+    pub fn key_sha256(&self) -> &str {
+        &self.key_sha256
     }
 
     /// The names the device asked for: its subject alternative names, or

@@ -645,6 +645,8 @@ export const t = {
   // Where the key comes from: the app makes one, unless the device did.
   ownKey: "The device made its own key",
   ownKeyHint: "It gave you a request file (CSR). Its private key stays in the device.",
+  // The fingerprint of the key a device's request is for.
+  requestKey: "Key SHA-256:",
   requestChange: "Choose another…",
   requestPick: "Choose the device's request file",
   requestNote:

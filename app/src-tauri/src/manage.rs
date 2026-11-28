@@ -145,6 +145,13 @@ fn reissue(app: &AppHandle, request: ReissueRequest) -> Result<Issued, Failure> 
 pub struct RequestView {
     /// The names the device would like in its certificate, if it said any.
     names: Vec<String>,
+    /// The request as it was read, in PEM form. This and not the file is
+    /// what is signed once the person agrees: the file may hold another
+    /// request by then.
+    request: String,
+    /// The SHA-256 fingerprint of the key the request is for, as the
+    /// dialog shows it.
+    key_sha256: String,
 }
 
 /// Reads a device's certificate request (CSR), so the window can show
@@ -157,6 +164,8 @@ pub fn read_request(path: String) -> Result<RequestView, String> {
     let request = SigningRequest::read(&path).map_err(|e| e.to_string())?;
     Ok(RequestView {
         names: request.names().to_vec(),
+        request: request.pem(),
+        key_sha256: request.key_sha256().to_owned(),
     })
 }
 
@@ -165,8 +174,10 @@ pub fn read_request(path: String) -> Result<RequestView, String> {
 #[serde(rename_all = "camelCase")]
 pub struct SignRequest {
     pki_path: String,
-    /// The request file the device made.
-    csr_path: String,
+    /// The request the device made, as it was read and shown: in PEM
+    /// form, from `read_request`. Not its file, which can hold another
+    /// request by now.
+    request: String,
     profile: LeafProfile,
     /// The names to certify; the request only suggests them.
     names: Vec<String>,
@@ -209,7 +220,7 @@ fn sign_csr(app: &AppHandle, request: SignRequest) -> Result<Issued, Failure> {
             "a .p12 file holds the private key, which stays in the device that made the request",
         ));
     }
-    let signing_request = SigningRequest::read(&request.csr_path)?;
+    let signing_request = SigningRequest::parse(request.request.as_bytes())?;
     let mut store = Store::open(&request.pki_path)?;
     let role = if request.sign_with_root {
         CaRole::Root
@@ -452,6 +463,33 @@ mod tests {
         fs::write(&path, "not a certificate request").unwrap();
         assert!(read_request(path.to_string_lossy().into_owned()).is_err());
         assert!(read_request("/nowhere/at/all.csr".to_owned()).is_err());
+    }
+
+    #[test]
+    fn what_is_signed_is_the_request_that_was_read_not_what_the_file_holds_later() {
+        let key = || yca_core::KeyPair::generate_for(&yca_core::PKCS_ECDSA_P256_SHA256).unwrap();
+        let request = |key: &yca_core::KeyPair| {
+            rcgen::CertificateParams::new(vec!["switch.example".to_owned()])
+                .unwrap()
+                .serialize_request(key)
+                .unwrap()
+                .pem()
+                .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("switch.csr");
+        fs::write(&path, request(&key())).unwrap();
+        let shown = read_request(path.to_string_lossy().into_owned()).unwrap();
+
+        // Another request with the same names takes the file's place while
+        // the dialog is up. What the dialog hands on is still the one it
+        // read, for the key it showed.
+        fs::write(&path, request(&key())).unwrap();
+        let now_in_file = read_request(path.to_string_lossy().into_owned()).unwrap();
+        assert_ne!(now_in_file.key_sha256, shown.key_sha256);
+        let handed_on = SigningRequest::parse(shown.request.as_bytes()).unwrap();
+        assert_eq!(handed_on.key_sha256(), shown.key_sha256);
+        assert_eq!(handed_on.names(), ["switch.example"]);
     }
 
     #[test]

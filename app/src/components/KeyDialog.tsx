@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { Check, LoaderCircle, TriangleAlert } from "lucide-react";
 
 import { KeyName } from "@/components/KeyTag";
@@ -15,8 +15,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, type CaRole, type Device, type Failure } from "@/lib/api";
-import { commonName, t } from "@/lib/text";
+import { api, type CaRole, type Device, type Failure, type ResetInventory } from "@/lib/api";
+import { slotHolds, t } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
 /**
@@ -66,6 +66,27 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
   // otherwise, and the dialog must not change its words for that.
   const [withPuk, setWithPuk] = useState(false);
 
+  // For a reset: what it destroys beyond what `device` says, asked of the
+  // YubiKey as the dialog comes up, or `null` if it could not be asked.
+  // Until the answer is in, the dialog is not shown: it comes up whole and
+  // does not change while it is read. Before the first paint, so that
+  // nothing of the last reset shows meanwhile; kept after, so that the
+  // words do not change while the dialog fades out.
+  const [unlisted, setUnlisted] = useState<ResetInventory | null | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!open || task !== "reset" || !device) return;
+    let current = true;
+    setUnlisted(undefined);
+    api.resetInventory(device.serial).then(
+      (found) => current && setUnlisted(found),
+      () => current && setUnlisted(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, task]);
+  const looking = open && task === "reset" && unlisted === undefined;
+
   useEffect(() => {
     if (!open) return;
     setDone(false);
@@ -105,7 +126,7 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
           ? lengthOk(puk) && newPinOk
           : task === "finish"
             ? lengthOk(current) && (!withPuk || newPukOk)
-            : device !== null && confirmation.trim() === String(device.serial);
+            : !looking && device !== null && confirmation.trim() === String(device.serial);
 
   async function run() {
     if (!device) return;
@@ -143,11 +164,30 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
         : null;
 
   const words = task === "finish" ? (withPuk ? t.key.finish : t.key.finishKey) : t.key[task];
+  // What a reset destroys, a sentence for each kind of thing: what is in
+  // slot 9c, the certificates in the other slots, and the keys there that
+  // have none. The last is followed by the fact that it cannot be undone.
+  const certificates = [...(device?.otherSlots ?? []), ...(unlisted?.certificates ?? [])].sort(
+    (a, b) => slotOrder(a) - slotOrder(b),
+  );
+  const keys = unlisted?.keys ?? [];
+  const lost = [
+    device?.slotInUse &&
+      [
+        slotHolds(device),
+        t.destroyed,
+        device.ca && workspaceRole ? t.key.reset.ofWorkspace[workspaceRole] : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    certificates.length > 0 && t.key.reset.otherSlots(certificates),
+    keys.length > 0 && t.key.reset.otherKeys(keys),
+  ].filter((sentence): sentence is string => Boolean(sentence));
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       {/* A click beside the dialog does not throw away what was typed. */}
       <DialogContent
-        className="sm:max-w-[calc(30rem+6px)]"
+        className={cn("transition-opacity sm:max-w-[calc(30rem+6px)]", looking && "opacity-0")}
         showCloseButton={!busy}
         onInteractOutside={(event) => event.preventDefault()}
       >
@@ -180,25 +220,22 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
                   it cannot be undone. What is asked for comes after, and
                   is not red. */}
               <div className="flex flex-col gap-1.5">
-                {device.ca && (
-                  <p className="flex items-start gap-2 text-destructive">
-                    <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-                    <span>
-                      {t.keyHolds(t.roleInText[device.ca.role], commonName(device.ca.subject))}{" "}
-                      {t.destroyed}
-                      {workspaceRole && ` ${t.key.reset.ofWorkspace[workspaceRole]}`}
-                      {device.otherSlots.length === 0 && ` ${t.cannotBeUndone}`}
-                    </span>
-                  </p>
-                )}
-                {device.otherSlots.length > 0 && (
-                  <p className="text-destructive">
-                    {t.key.reset.otherSlots(device.otherSlots)} {t.cannotBeUndone}
-                  </p>
-                )}
-                {!device.ca && device.otherSlots.length === 0 && (
-                  <p className="text-destructive">{t.cannotBeUndone}</p>
-                )}
+                {(lost.length > 0 ? lost : [""]).map((sentence, index, all) => {
+                  const said = [sentence, index === all.length - 1 && t.cannotBeUndone]
+                    .filter(Boolean)
+                    .join(" ");
+                  // What is in slot 9c is the one that matters most.
+                  return index === 0 && device.slotInUse ? (
+                    <p key={index} className="flex items-start gap-2 text-destructive">
+                      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                      <span>{said}</span>
+                    </p>
+                  ) : (
+                    <p key={index} className="text-destructive">
+                      {said}
+                    </p>
+                  );
+                })}
               </div>
               {/* A whole sentence stands over this field, not a word or
                   two, and wants more room above it than a label does. */}
@@ -322,4 +359,11 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Slots in the order Yubico's tools give them: 9a, 9c, 9d and 9e, then
+ *  the retired ones from 82 to 95. */
+function slotOrder(slot: string): number {
+  const number = parseInt(slot, 16);
+  return number >= 0x9a ? number - 0x100 : number;
 }

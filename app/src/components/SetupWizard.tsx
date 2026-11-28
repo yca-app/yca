@@ -26,7 +26,7 @@ import {
   type Failure,
   type Pki,
 } from "@/lib/api";
-import { commonName, formatDate, t } from "@/lib/text";
+import { commonName, formatDate, slotHolds, t } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -685,7 +685,7 @@ function KeyState({
   if (device.slotInUse) {
     return (
       <span className="mt-0.5 block text-xs text-amber-700 dark:text-amber-400">
-        {holds(device)} {t.destroyedForNew}
+        {slotHolds(device)} {t.destroyedForNew}
       </span>
     );
   }
@@ -703,11 +703,6 @@ function halfProtected(device: Device): boolean {
 }
 
 /** What the CA slot of a YubiKey holds that a new CA would destroy. */
-function holds(device: Device): string {
-  if (device.ca) return t.keyHolds(t.roleInText[device.ca.role], commonName(device.ca.subject));
-  return device.keyWithoutCertificate ? t.keyHoldsLoneKey : t.keyHoldsSomething;
-}
-
 /** Failures that are about a YubiKey, and so say nothing against the
  *  folder that was chosen for the workspace. */
 const aboutKey: Failure["kind"][] = [
@@ -982,7 +977,7 @@ function KeyStep({
             <div className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5">
               <p className="flex items-start gap-2 text-destructive">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-                {holds(device)} {t.destroyedForNew} {t.cannotBeUndone}
+                {slotHolds(device)} {t.destroyedForNew} {t.cannotBeUndone}
               </p>
               {/* A whole sentence stands over this field, not a word or
                   two, and wants more room above it than a label does. */}

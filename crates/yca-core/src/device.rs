@@ -336,8 +336,12 @@ pub(crate) fn release(yubikey: YubiKey) {
 /// What one connected YubiKey holds. Reads only.
 fn describe(yubikey: &mut YubiKey, reader: String) -> Result<Device, Error> {
     let version = yubikey.version();
-    let keys = Key::list(yubikey).map_err(device_error)?;
-    let occupied_slots = keys
+    let keys: Vec<Key> = Key::list(yubikey)
+        .map_err(device_error)?
+        .into_iter()
+        .filter(|key| is_slot(key.slot()))
+        .collect();
+    let mut occupied_slots: Vec<OccupiedSlot> = keys
         .iter()
         .map(|key| OccupiedSlot {
             slot: slot_name(key.slot()),
@@ -346,6 +350,22 @@ fn describe(yubikey: &mut YubiKey, reader: String) -> Result<Device, Error> {
             issuer: key.certificate().issuer(),
         })
         .collect();
+    // A certificate the library cannot read, a compressed one for example,
+    // is left out of its list as if the slot were empty. In slot 9c that
+    // would be taken for room for a CA, or for a key that lost its
+    // certificate.
+    if !keys.iter().any(|key| key.slot() == CA_SLOT)
+        && yubikey
+            .fetch_object(object_id(CA_SLOT))
+            .is_ok_and(|object| !object.is_empty())
+    {
+        occupied_slots.push(OccupiedSlot {
+            slot: slot_name(CA_SLOT),
+            is_signature_slot: true,
+            subject: String::new(),
+            issuer: String::new(),
+        });
+    }
 
     let ca = match keys.iter().find(|key| key.slot() == CA_SLOT) {
         Some(key) => {
@@ -362,7 +382,7 @@ fn describe(yubikey: &mut YubiKey, reader: String) -> Result<Device, Error> {
     // list of certificates, and still in the way of the next CA.
     let in_slot = key_in_slot(yubikey);
     let key_without_certificate =
-        !keys.iter().any(|key| key.slot() == CA_SLOT) && in_slot == KeyInSlot::Yes;
+        !occupied_slots.iter().any(|slot| slot.is_signature_slot) && in_slot == KeyInSlot::Yes;
     let pin_attempts_left = yubikey.get_pin_retries().map_err(device_error)?;
     let factory = FactoryCredentials::read(yubikey);
 
@@ -377,6 +397,104 @@ fn describe(yubikey: &mut YubiKey, reader: String) -> Result<Device, Error> {
         describes_its_keys: in_slot != KeyInSlot::Untold,
         ca,
     })
+}
+
+/// Whether something the library lists among the slots is one. Its list
+/// also holds three objects of its own, under the names of the PIN, the
+/// PUK and the management key, and one of them is the certificate of slot
+/// 9d again: taken for slots, they named slots that do not exist, and 9d
+/// twice.
+fn is_slot(slot: SlotId) -> bool {
+    !matches!(slot, SlotId::Management(_))
+}
+
+/// The number of the data object that holds the certificate of a slot,
+/// as NIST SP 800-73 gives it.
+fn object_id(slot: SlotId) -> u32 {
+    match slot {
+        SlotId::Authentication => 0x005f_c105,
+        SlotId::Signature => 0x005f_c10a,
+        SlotId::KeyManagement => 0x005f_c10b,
+        SlotId::CardAuthentication => 0x005f_c101,
+        SlotId::Attestation => 0x005f_ff01,
+        SlotId::Retired(retired) => 0x005f_c10d + u32::from(u8::from(retired) - 0x82),
+        // Not slots, and never asked for here.
+        SlotId::Management(_) => 0,
+    }
+}
+
+/// What a reset destroys that a [`Device`] does not tell of: keys without
+/// a certificate, and certificates that cannot be read, in the slots other
+/// than 9c (which it tells of) and f9 (which a reset leaves).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Unlisted {
+    /// Slots that hold a key and no certificate.
+    pub keys: Vec<String>,
+    /// Slots that hold a certificate the library cannot read.
+    pub certificates: Vec<String>,
+    /// Whether the YubiKey could say which slots hold a key. Firmware
+    /// older than 5.3 cannot.
+    pub keys_told: bool,
+}
+
+/// Asks every slot of a YubiKey what it holds that a [`Device`] leaves
+/// out. That takes a moment, so it is for a reset that is about to destroy
+/// it, not for every look at the keys. Reads only.
+pub fn unlisted_contents(serial: u32) -> Result<Unlisted, Error> {
+    let _turn = Turn::wait()?;
+    unlisted_on(serial)
+}
+
+/// The same, unless another program is talking to the YubiKeys at this
+/// moment: `None` then, for a window that must not wait for it.
+pub fn unlisted_contents_unless_busy(serial: u32) -> Result<Option<Unlisted>, Error> {
+    match Turn::now() {
+        Some(_turn) => unlisted_on(serial).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The caller has the turn at the YubiKeys.
+fn unlisted_on(serial: u32) -> Result<Unlisted, Error> {
+    let mut yubikey = crate::signer::open_device(serial)?;
+    let found = unlisted_in(&mut yubikey);
+    release(yubikey);
+    found
+}
+
+fn unlisted_in(yubikey: &mut YubiKey) -> Result<Unlisted, Error> {
+    let listed: Vec<SlotId> = Key::list(yubikey)
+        .map_err(device_error)?
+        .iter()
+        .map(Key::slot)
+        .collect();
+    let mut unlisted = Unlisted {
+        keys_told: true,
+        ..Unlisted::default()
+    };
+    for slot in piv::SLOTS.into_iter().filter(|slot| is_slot(*slot)) {
+        if slot == SlotId::Attestation || slot == CA_SLOT {
+            continue;
+        }
+        if !listed.contains(&slot)
+            && yubikey
+                .fetch_object(object_id(slot))
+                .is_ok_and(|object| !object.is_empty())
+        {
+            unlisted.certificates.push(slot_name(slot));
+        }
+        if !unlisted.keys_told || listed.contains(&slot) {
+            continue;
+        }
+        // Firmware older than 5.3 does not know the question; then no
+        // slot is asked again.
+        match piv::metadata(yubikey, slot) {
+            Ok(_) => unlisted.keys.push(slot_name(slot)),
+            Err(yubikey::Error::NotFound) => {}
+            Err(_) => unlisted.keys_told = false,
+        }
+    }
+    Ok(unlisted)
 }
 
 /// What is said to someone whose YubiKey cannot describe its keys.
@@ -599,6 +717,38 @@ fn slot_name(slot: SlotId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_slot_is_named_once_with_a_certificate_of_its_own() {
+        let slots: Vec<SlotId> = piv::SLOTS
+            .into_iter()
+            .filter(|slot| is_slot(*slot))
+            .collect();
+        let mut names: Vec<String> = slots.iter().map(|slot| slot_name(*slot)).collect();
+        names.sort();
+        let mut expected: Vec<String> = ["9a", "9c", "9d", "9e", "f9"]
+            .into_iter()
+            .map(String::from)
+            .chain((0x82..=0x95).map(|slot: u8| format!("{slot:02x}")))
+            .collect();
+        expected.sort();
+        assert_eq!(names, expected);
+
+        let mut objects: Vec<u32> = slots.iter().map(|slot| object_id(*slot)).collect();
+        objects.sort();
+        objects.dedup();
+        assert_eq!(objects.len(), slots.len(), "two slots share an object");
+        assert_eq!(object_id(SlotId::Signature), 0x005f_c10a);
+        assert_eq!(object_id(SlotId::KeyManagement), 0x005f_c10b);
+        assert_eq!(
+            object_id(SlotId::Retired(piv::RetiredSlotId::R1)),
+            0x005f_c10d
+        );
+        assert_eq!(
+            object_id(SlotId::Retired(piv::RetiredSlotId::R20)),
+            0x005f_c120
+        );
+    }
 
     /// Reads only, but needs a YubiKey, so it is run by hand:
     /// `cargo test -p yca-core -- --ignored looking_at`.

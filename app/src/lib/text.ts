@@ -4,7 +4,7 @@
 // folder" where the place is meant. The word "PKI" is never shown: someone
 // who wants a certificate for a switch need not know it.
 
-import type { CaRole, Profile, Status } from "@/lib/api";
+import type { CaRole, Device, Profile, Status } from "@/lib/api";
 
 export const t = {
   appName: "CA for YubiKey",
@@ -428,6 +428,10 @@ export const t = {
         slots.length === 1
           ? `The certificate in slot ${slots[0]} goes too.`
           : `The certificates in slots ${slots.join(", ")} go too.`,
+      otherKeys: (slots: string[]) =>
+        slots.length === 1
+          ? `The key without a certificate in slot ${slots[0]} goes too.`
+          : `The keys without certificates in slots ${slots.join(", ")} go too.`,
     },
   },
   keyMismatch: "The key on this YubiKey does not match its certificate",
@@ -811,6 +815,13 @@ export function relativeDays(iso: string, horizonDays = 60): string | null {
 }
 
 /** The common name out of a subject such as `C=CZ, CN=Home Root CA`. */
+/** The sentence for what is in the CA slot of a YubiKey that holds
+ *  something there. */
+export function slotHolds(device: Device): string {
+  if (device.ca) return t.keyHolds(t.roleInText[device.ca.role], commonName(device.ca.subject));
+  return device.keyWithoutCertificate ? t.keyHoldsLoneKey : t.keyHoldsSomething;
+}
+
 export function commonName(subject: string): string {
   const match = subject.match(/(?:^|,\s*)CN=([^,]+)/);
   return match ? match[1].trim() : subject;

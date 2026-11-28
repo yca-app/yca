@@ -158,6 +158,7 @@ pub fn run() {
             setup::change_key_pin,
             setup::unblock_key_pin,
             setup::reset_key,
+            setup::reset_inventory,
             update::update_status,
             update::check_for_update,
             update::install_update,

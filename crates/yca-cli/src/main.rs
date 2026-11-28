@@ -2186,8 +2186,36 @@ fn reset(serial: u32) -> Result<()> {
             slot.subject
         );
     }
-    if device.ca.is_none() && !device.signature_slot_in_use() && others.is_empty() {
-        say!("  no certificates");
+    // What the look at the keys leaves out: keys without certificates and
+    // certificates that cannot be read, in the other slots.
+    let unlisted = yca_core::device::unlisted_contents(serial);
+    match &unlisted {
+        Ok(unlisted) => {
+            for slot in &unlisted.certificates {
+                say!("  slot {slot}: a certificate that cannot be read");
+            }
+            for slot in &unlisted.keys {
+                say!("  slot {slot}: a key without a certificate");
+            }
+        }
+        Err(e) => {
+            say!("  (the other slots could not be asked for keys without a certificate: {e})")
+        }
+    }
+    let nothing_else = unlisted
+        .as_ref()
+        .is_ok_and(|unlisted| unlisted.certificates.is_empty() && unlisted.keys.is_empty());
+    if device.ca.is_none() && !device.signature_slot_in_use() && others.is_empty() && nothing_else {
+        let keys_told =
+            device.describes_its_keys && unlisted.as_ref().is_ok_and(|unlisted| unlisted.keys_told);
+        say!(
+            "{}",
+            if keys_told {
+                "  no keys and no certificates"
+            } else {
+                "  no certificates"
+            }
+        );
     }
     say!();
     say!("Resetting destroys all of it, with every PIV key on this YubiKey, and sets the");

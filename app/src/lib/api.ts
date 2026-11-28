@@ -66,6 +66,14 @@ export interface Device {
   ca: DeviceCa | null;
 }
 
+/** What a reset of a YubiKey destroys beyond what its {@link Device}
+ *  says: keys without a certificate, and certificates that cannot be
+ *  read, in the slots other than 9c. */
+export interface ResetInventory {
+  keys: string[];
+  certificates: string[];
+}
+
 export interface Devices {
   usable: Device[];
   unusable: { reader: string; reason: string }[];
@@ -676,6 +684,12 @@ export const api = {
    */
   resetKey: (serial: number): Promise<void> =>
     inApp ? invoke("reset_key", { serial }) : sample.resetKey(serial),
+  /**
+   * What a reset of the YubiKey would destroy that its {@link Device} does
+   * not say. Reads only. `null` while something else talks to the keys.
+   */
+  resetInventory: (serial: number): Promise<ResetInventory | null> =>
+    inApp ? invoke("reset_inventory", { serial }) : sample.resetInventory(serial),
   /** Shows a file or folder in Finder. */
   reveal: async (path: string): Promise<void> => {
     if (inApp) await revealItemInDir(path);
@@ -1053,6 +1067,14 @@ const sample = {
     await pause(1200);
     previewReset.add(serial);
   },
+  // `?keys=odd`: the everyday YubiKey was used for other things before.
+  resetInventory: async (serial: number): Promise<ResetInventory | null> => {
+    await pause(300);
+    const used = previewKeys === "odd" && serial === previewIssuingCa.yubikey;
+    return used && !previewReset.has(serial)
+      ? { keys: ["9d"], certificates: ["82"] }
+      : { keys: [], certificates: [] };
+  },
   revokeReplacedCa: async (path: string, serial: string): Promise<Pki> => {
     previewRetired.find((ca) => ca.serial === serial)!.revokedAt = new Date().toISOString();
     for (const entry of register()) {
@@ -1299,6 +1321,7 @@ const sample = {
       // And made by a tool that asks for no touch, as most do unless told.
       root.ca!.touchRequired = false;
       root.ca!.touchEveryTime = false;
+      issuing.otherSlots = ["9a"];
     }
     // Fresh from the box: nothing on it and the PIN everybody knows.
     const fresh = (serial: number): Device => ({
@@ -1353,6 +1376,9 @@ const sample = {
       old: [fresh(30000001), old(30000003)],
       half: [fresh(30000001), half(30000004)],
       stranger: [sampleKey(20000003, "issuing", "Lab Issuing CA", 900, false), root],
+      // Holding what is no CA: a certificate for something else, and a
+      // key that never got its certificate.
+      used: [{ ...fresh(30000005), slotInUse: true }, unfinished(fresh(30000006))],
       root: [root],
       final: [root, issuing],
       // With two roots there is no telling which one an issuing CA is

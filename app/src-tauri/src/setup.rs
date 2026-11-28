@@ -471,6 +471,33 @@ pub async fn reset_key(app: AppHandle, serial: u32) -> Result<(), Failure> {
     with_keys(app, move || reset_piv(serial)).await
 }
 
+/// What a reset of a YubiKey destroys beyond what the look at the keys
+/// tells: keys without a certificate and certificates that cannot be read,
+/// in the slots other than 9c.
+#[derive(Debug, Serialize)]
+pub struct ResetInventory {
+    keys: Vec<String>,
+    certificates: Vec<String>,
+}
+
+/// Asked for once, as a reset is put to its user, so that the question
+/// comes up whole. Reads only. Not waited for: while something else talks
+/// to the YubiKeys, `None`, and the question says what it knows.
+#[tauri::command(async)]
+pub fn reset_inventory(
+    lock: tauri::State<'_, KeyLock>,
+    serial: u32,
+) -> Result<Option<ResetInventory>, String> {
+    let Some(_idle) = lock.now() else {
+        return Ok(None);
+    };
+    let found = device::unlisted_contents_unless_busy(serial).map_err(|e| e.to_string())?;
+    Ok(found.map(|unlisted| ResetInventory {
+        keys: unlisted.keys,
+        certificates: unlisted.certificates,
+    }))
+}
+
 /// Runs something that talks to a YubiKey while nothing else does, and
 /// off the thread the window lives on.
 async fn with_keys(

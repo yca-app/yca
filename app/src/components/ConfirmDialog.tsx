@@ -38,8 +38,10 @@ export interface Confirmation {
    *  and the id of its request. */
   from?: string;
   requestId?: string;
-  /** Called once it is done, or once the question is put away undone. */
-  onSettled?: (done: boolean) => void;
+  /** Called once it is done, or once the question is put away undone:
+   *  then with why it could not be done, where it was agreed to and
+   *  failed. Whoever asked is not to take that for a no. */
+  onSettled?: (done: boolean, failure?: string) => void;
 }
 
 interface Props {
@@ -73,17 +75,19 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone, onBusy }: Pro
   // Whoever asked is told how it ended, once. It is kept by question: what
   // became of one is never taken for the answer to another.
   const settled = useRef(new WeakSet<Confirmation>());
-  const settle = (question: Confirmation, done: boolean) => {
+  const settle = (question: Confirmation, done: boolean, failure?: string) => {
     if (settled.current.has(question)) return;
     settled.current.add(question);
-    question.onSettled?.(done);
+    question.onSettled?.(done, failure);
   };
   // Once it is being done, there is nothing left to say no to. Putting
   // the question away then would tell a program that asked "declined"
   // about something that goes on and is done a moment later.
   const close = () => {
     if (busy) return;
-    if (asked) settle(asked, false);
+    // Put away after it was agreed to and failed, it was not turned down:
+    // it failed, and that is what whoever asked is told.
+    if (asked) settle(asked, false, error ?? undefined);
     onOpenChange(false);
   };
 

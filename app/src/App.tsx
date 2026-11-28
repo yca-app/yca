@@ -594,8 +594,14 @@ export default function App() {
             },
             from,
             requestId: id,
-            onSettled: (done) =>
-              reply(done ? { state: "done", result: { workspace: folder } } : { state: "declined" }),
+            onSettled: (done, failure) =>
+              reply(
+                done
+                  ? { state: "done", result: { workspace: folder } }
+                  : failure !== undefined
+                    ? { state: "failed", message: failure }
+                    : { state: "declined" },
+              ),
           });
         break;
       }
@@ -611,11 +617,13 @@ export default function App() {
             run: () => api.deleteCertificate(workspace!.path, certificate.serial),
             from,
             requestId: id,
-            onSettled: (done) =>
+            onSettled: (done, failure) =>
               reply(
                 done
                   ? { state: "done", result: { deleted: certificate.serial } }
-                  : { state: "declined" },
+                  : failure !== undefined
+                    ? { state: "failed", message: failure }
+                    : { state: "declined" },
               ),
           });
         break;
@@ -699,8 +707,30 @@ export default function App() {
     };
   }, []);
 
+  // The question before something that cannot be undone, or that a program
+  // asks for. It is one and the same whatever the window shows behind it.
+  // The window can go from the start screen to a workspace, or back, while
+  // what was agreed to is being done: the question then stays as it is,
+  // at work, and does not come up again as if nobody had answered it.
+  const question = (
+    <ConfirmDialog
+      open={confirming}
+      onOpenChange={setConfirming}
+      asked={asked}
+      onDone={showChanged}
+      onBusy={setConfirmedRuns}
+    />
+  );
+  // Every screen is drawn with the question after it, in the same place.
+  const withQuestion = (screen: React.ReactNode) => (
+    <>
+      {screen}
+      {question}
+    </>
+  );
+
   if (!pki && creating) {
-    return (
+    return withQuestion(
       <SetupWizard
         devices={devices}
         onCancel={() => setCreating(false)}
@@ -708,11 +738,11 @@ export default function App() {
           setCreating(false);
           adopted(created);
         }}
-      />
+      />,
     );
   }
   if (!pki) {
-    return (
+    return withQuestion(
       <>
         <Welcome
           devices={devices}
@@ -737,21 +767,12 @@ export default function App() {
           workspaceRole={null}
           onDone={() => void refreshDevices()}
         />
-        {/* What a program asks for where no workspace is open: one to be
-            started from the YubiKeys. */}
-        <ConfirmDialog
-          open={confirming}
-          onOpenChange={setConfirming}
-          asked={asked}
-          onDone={showChanged}
-          onBusy={setConfirmedRuns}
-        />
-      </>
+      </>,
     );
   }
 
   if (adding) {
-    return (
+    return withQuestion(
       <SetupWizard
         devices={devices}
         workspace={pki}
@@ -760,7 +781,7 @@ export default function App() {
           setAdding(false);
           adopted(extended);
         }}
-      />
+      />,
     );
   }
 
@@ -800,7 +821,7 @@ export default function App() {
       run: () => api.revokeReplacedCa(path, ca.serial),
     });
 
-  return (
+  return withQuestion(
     <div className="flex h-screen">
       <Sidebar
         pki={pki}
@@ -1039,15 +1060,8 @@ export default function App() {
         }
         onDone={() => void refreshDevices()}
       />
-      <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
-        asked={asked}
-        onDone={showChanged}
-        onBusy={setConfirmedRuns}
-      />
       {updates.dialog}
-    </div>
+    </div>,
   );
 }
 

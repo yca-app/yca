@@ -1135,8 +1135,8 @@ const sample = {
     keySha256:
       "5B 1E 0C 7A 92 D4 3F 68 E1 07 AC 5D 29 B3 F0 46 8E 71 C2 0B D9 34 6A F5 18 C7 E2 93 4D 0A B6 7F",
   }),
-  // `?ask=issue`, `reissue`, `list`, `delete`, `request`, `setup` or
-  // `adopt` in the address has a program ask for that a moment after the
+  // `?ask=issue`, `client`, `reissue`, `list`, `delete`, `request`, `setup`
+  // or `adopt` in the address has a program ask for that a moment after the
   // page is up. `&gone=200` has it hang up that many milliseconds later.
   agentRequests: (
     handler: (request: AgentRequest) => void,
@@ -1154,6 +1154,19 @@ const sample = {
         p12Compatible: false,
         signWithRoot: false,
         group: "Network",
+      },
+      // A length none of the usual choices has, for a profile that has the
+      // most of them.
+      client: {
+        kind: "issue",
+        profile: "tls-client",
+        names: ["laptop"],
+        files: "fullchain",
+        days: 500,
+        key: "rsa",
+        p12Compatible: false,
+        signWithRoot: false,
+        group: null,
       },
       request: {
         kind: "sign-request",

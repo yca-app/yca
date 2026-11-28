@@ -603,8 +603,10 @@ export function SigningDialog({
       }}
     >
       <DialogContent
-        // Taller than a small window once the options are unfolded.
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[calc(34rem+6px)]"
+        // Taller than a small window once the options are unfolded. Wide
+        // enough for five lengths of validity side by side: the usual four
+        // and one a program asked for.
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[calc(39rem+6px)]"
         showCloseButton={!busy}
         onInteractOutside={(event) => event.preventDefault()}
       >

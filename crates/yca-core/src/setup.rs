@@ -10,6 +10,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 use yubikey::certificate::{CertInfo, Certificate};
 use yubikey::piv::{self, AlgorithmId, SlotId};
 use yubikey::{MgmKey, PinPolicy, TouchPolicy, YubiKey};
+use zeroize::Zeroizing;
 
 use crate::device::{
     CA_SLOT, FIRMWARE_TOO_OLD, FactoryCredentials, KeyInSlot, SlotKey, device_error, key_in_slot,
@@ -200,19 +201,46 @@ fn new_ca_key(serial: u32, pin: &str, ca: &NewCa<'_>) -> Result<YubiKeySigner, E
         CaKeyType::EccP256 => AlgorithmId::EccP256,
         CaKeyType::EccP384 => AlgorithmId::EccP384,
     };
-    let public_key = piv::generate(
+    let before = public_key_in_slot(&mut yubikey);
+    let public_key = match piv::generate(
         &mut yubikey,
         CA_SLOT,
         algorithm,
         PinPolicy::Always,
         TouchPolicy::Always,
-    )
-    .map_err(device_error)?;
+    ) {
+        Ok(public_key) => public_key,
+        // The answer can be lost after the YubiKey made the key, when it
+        // is pulled out, or be one that cannot be read. What the slot held
+        // is gone then, and the CA is a key without its certificate: an
+        // interrupted setup, which the next attempt replaces. Where the
+        // slot is as it was, the YubiKey refused, and nothing changed.
+        Err(e) => {
+            let cause = device_error(e);
+            return Err(if public_key_in_slot(&mut yubikey) == before {
+                cause
+            } else {
+                Error::SetupInterrupted(Box::new(cause))
+            });
+        }
+    };
     let key = SlotKey::generated(
         algorithm,
         public_key.subject_public_key.raw_bytes().to_vec(),
     );
     YubiKeySigner::new(turn, yubikey, pin, key)
+}
+
+/// The public key of the key in slot 9c, `None` for an empty slot. An
+/// error where the YubiKey does not say.
+fn public_key_in_slot(yubikey: &mut YubiKey) -> Result<Option<Vec<u8>>, ()> {
+    match piv::metadata(yubikey, CA_SLOT) {
+        Ok(metadata) => Ok(metadata
+            .public
+            .map(|key| key.subject_public_key.raw_bytes().to_vec())),
+        Err(yubikey::Error::NotFound) => Ok(None),
+        Err(_) => Err(()),
+    }
 }
 
 /// Stores a CA certificate next to its key and collects the YubiKey's
@@ -258,14 +286,18 @@ fn read_ca_certificate(yubikey: &mut YubiKey) -> Result<Vec<u8>, Error> {
 /// been verified just before.
 ///
 /// Uses the management key that [`protect_yubikey`] stored on the key
-/// behind the PIN, or the factory one if there is none.
+/// behind the PIN, or the factory one if there is none, or if the one
+/// stored was never put to use: written, and the YubiKey pulled out
+/// before the key took its place.
 fn authenticate(yubikey: &mut YubiKey) -> Result<(), Error> {
+    if let Ok(key) = MgmKey::get_protected(yubikey)
+        && yubikey.authenticate(&key).is_ok()
+    {
+        return Ok(());
+    }
     // The factory key differs with the firmware: 3DES before 5.7, AES-192
     // from then on. The library knows which one a key was made with.
-    let key = match MgmKey::get_protected(yubikey) {
-        Ok(key) => key,
-        Err(_) => MgmKey::get_default(yubikey).map_err(device_error)?,
-    };
+    let key = MgmKey::get_default(yubikey).map_err(device_error)?;
     yubikey.authenticate(&key).map_err(|_| {
         Error::Device(
             "this YubiKey's management key is neither the factory one nor stored on the \
@@ -273,6 +305,39 @@ fn authenticate(yubikey: &mut YubiKey) -> Result<(), Error> {
                 .to_owned(),
         )
     })
+}
+
+/// The data object behind the PIN that keeps the management key, where
+/// Yubico's tools keep it.
+const PROTECTED_DATA: u32 = 0x005f_c109;
+
+/// What that object holds to keep `key`: one item, in the form Yubico's
+/// tools read.
+fn protected_copy(key: &[u8]) -> Zeroizing<Vec<u8>> {
+    let length = u8::try_from(key.len()).expect("a management key is 32 bytes at most");
+    let mut copy = Zeroizing::new(vec![0x88, length + 2, 0x89, length]);
+    copy.extend_from_slice(key);
+    copy
+}
+
+/// Puts a random management key in place of the factory one, and keeps it
+/// on the YubiKey behind the PIN. The PIN must have been verified.
+///
+/// The copy is written first. A key that took its place first and was
+/// then lost on its way to the copy, the YubiKey pulled out in between,
+/// would be on the YubiKey alone: nothing could be written to it again
+/// short of a reset, and running this again would find nothing left to
+/// do. A copy that is written and never used is passed over, and the next
+/// run writes another.
+fn protect_management_key(yubikey: &mut YubiKey) -> Result<(), Error> {
+    let factory_key = MgmKey::get_default(yubikey).map_err(device_error)?;
+    yubikey.authenticate(&factory_key).map_err(device_error)?;
+    // Of the kind this firmware uses: 3DES before 5.7, AES-192 after.
+    let key = MgmKey::generate_for(yubikey, &mut getrandom::SysRng).map_err(device_error)?;
+    yubikey
+        .save_object(PROTECTED_DATA, &mut protected_copy(key.as_ref()))
+        .map_err(device_error)?;
+    key.set_protected(yubikey).map_err(device_error)
 }
 
 /// The PIN and the PUK every YubiKey leaves the factory with.
@@ -318,13 +383,7 @@ pub fn protect_yubikey(serial: u32, new_pin: &str, new_puk: &str) -> Result<Prot
     // still finds the factory PIN and can finish the job.
     let management_key_protected = factory.management_key == Some(true);
     if management_key_protected {
-        let factory_key = MgmKey::get_default(&yubikey).map_err(device_error)?;
-        yubikey.authenticate(&factory_key).map_err(device_error)?;
-        // Of the kind this firmware uses: 3DES before 5.7, AES-192 after.
-        MgmKey::generate_for(&yubikey, &mut getrandom::SysRng)
-            .map_err(device_error)?
-            .set_protected(&mut yubikey)
-            .map_err(device_error)?;
+        protect_management_key(&mut yubikey)?;
     }
     let puk_changed = factory.puk == Some(true);
     if puk_changed {
@@ -391,13 +450,7 @@ pub fn finish_protecting(
     yubikey.verify_pin(&pin).map_err(device_error)?;
 
     if management_key_protected {
-        let factory_key = MgmKey::get_default(&yubikey).map_err(device_error)?;
-        yubikey.authenticate(&factory_key).map_err(device_error)?;
-        // Of the kind this firmware uses: 3DES before 5.7, AES-192 after.
-        MgmKey::generate_for(&yubikey, &mut getrandom::SysRng)
-            .map_err(device_error)?
-            .set_protected(&mut yubikey)
-            .map_err(device_error)?;
+        protect_management_key(&mut yubikey)?;
     }
     if let Some(puk) = new_puk {
         yubikey
@@ -554,6 +607,18 @@ fn attest(yubikey: &mut YubiKey, ca_certificate: &[u8]) -> Result<Option<Attesta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_of_a_management_key_is_kept_as_yubicos_tools_keep_it() {
+        // AES-192 from firmware 5.7 on, 3DES before: 24 bytes either way,
+        // in one item inside the object's own tag.
+        let key: Vec<u8> = (1..=24).collect();
+        let copy = protected_copy(&key);
+        assert_eq!(copy[..4], [0x88, 26, 0x89, 24]);
+        assert_eq!(copy[4..], key[..]);
+        // AES-256, the longest a YubiKey takes.
+        assert_eq!(protected_copy(&[7; 32])[..4], [0x88, 34, 0x89, 32]);
+    }
 
     #[test]
     fn new_credentials_are_checked_before_the_key_is_touched() {

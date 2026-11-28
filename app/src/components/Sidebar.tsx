@@ -94,7 +94,9 @@ export function Sidebar({
       onAdopt={() => candidate && onAdoptIssuing(candidate.serial)}
       onAdd={room ? onAddIssuing : undefined}
       noRoom={!room}
-      onReplace={onReplaceIssuing}
+      // Nor one in place of an issuing CA that another tool made below
+      // such a root: the wizard would refuse it after the PINs.
+      onReplace={room ? onReplaceIssuing : undefined}
       onKeyTask={onKeyTask}
     />
   );

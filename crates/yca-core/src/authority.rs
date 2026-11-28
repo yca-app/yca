@@ -264,11 +264,18 @@ pub(crate) fn signs_certificates(certificate: &X509Certificate<'_>) -> Result<bo
         .basic_constraints()
         .map_err(|e| Error::Parse(e.to_string()))?
         .is_some_and(|ext| ext.value.ca);
-    let kept_from_it = certificate
-        .key_usage()
-        .map_err(|e| Error::Parse(e.to_string()))?
-        .is_some_and(|ext| !ext.value.key_cert_sign());
-    Ok(marked && !kept_from_it)
+    // What is no CA's is not looked at any further: a certificate of any
+    // kind may be in slot 9c of a YubiKey, and one whose key usage cannot
+    // be read must not take the list of all YubiKeys down with it.
+    if !marked {
+        return Ok(false);
+    }
+    // A key usage that cannot be read says nothing to rely on, and so it
+    // is no CA to sign with.
+    let kept_from_it = certificate.key_usage().map_or(true, |usage| {
+        usage.is_some_and(|ext| !ext.value.key_cert_sign())
+    });
+    Ok(!kept_from_it)
 }
 
 /// Whether the certificate of a CA has room for a CA below it. A path

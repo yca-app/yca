@@ -1325,7 +1325,11 @@ function Welcome({
   const roots = keys.filter((key) => key.ca?.role === "root");
   // Only one root can start a PKI, and only its own issuing CA comes along.
   const root = roots.length === 1 ? roots[0] : undefined;
-  const issuing = root && keys.find((key) => key.ca?.role === "issuing" && key.ca.signedByRoot);
+  // A root whose certificate allows no CA below it starts a workspace
+  // alone, whatever issuing CA it signed.
+  const room = root?.ca?.allowsCaBelow !== false;
+  const issuing =
+    root && room && keys.find((key) => key.ca?.role === "issuing" && key.ca.signedByRoot);
   // What the PKI starts from comes first, the root above its issuing CA,
   // so the list does not depend on the order the keys were plugged in.
   const rank = (key: Device) => (key.ca?.role === "root" ? 0 : key === issuing ? 1 : 2);
@@ -1385,7 +1389,7 @@ function Welcome({
                       </span>
                       {leftOut && key.ca?.role === "issuing" && (
                         <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
-                          {t.leftOut}
+                          {!room && key.ca.signedByRoot ? t.leftOutNoRoom : t.leftOut}
                         </span>
                       )}
                       {/* What the key of a CA from another tool lacks, said
@@ -1461,7 +1465,9 @@ function Welcome({
                       ? t.adoptNeedsRoot
                       : issuing
                         ? t.adoptHint
-                        : t.adoptHintRootOnly}
+                        : room
+                          ? t.adoptHintRootOnly
+                          : t.adoptHintNoRoom}
                 </p>
                 {root && (
                   <p className="mt-1.5 text-xs text-muted-foreground">{t.workspaceBackup}</p>

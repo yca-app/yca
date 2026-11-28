@@ -538,6 +538,50 @@ fn a_ca_whose_key_is_not_for_signing_certificates_is_no_ca() {
 }
 
 #[test]
+fn a_key_usage_that_cannot_be_read_makes_no_ca_and_no_error_of_one_that_is_none() {
+    use rcgen::{BasicConstraints, CustomExtension, IsCa, KeyUsagePurpose};
+
+    // Two key usages in one certificate: the parser reads neither. Slot 9c
+    // of a YubiKey may hold such a certificate, of any kind.
+    let at = now();
+    let twice = |ca: bool| {
+        let key = ec_key();
+        let mut params = rcgen::CertificateParams::new(vec!["thing.example".to_owned()]).unwrap();
+        params.is_ca = if ca {
+            IsCa::Ca(BasicConstraints::Constrained(1))
+        } else {
+            IsCa::ExplicitNoCa
+        };
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        // keyUsage again, with digitalSignature alone.
+        params
+            .custom_extensions
+            .push(CustomExtension::from_oid_content(
+                &[2, 5, 29, 15],
+                vec![0x03, 0x02, 0x07, 0x80],
+            ));
+        params.not_before = at - Duration::minutes(5);
+        params.not_after = at + Duration::days(365);
+        let certificate = params.self_signed(&key).unwrap();
+        assert!(parse(certificate.der()).key_usage().is_err());
+        (certificate.der().to_vec(), key)
+    };
+
+    // A certificate that is no CA's is told to be none, not an error that
+    // would stop whoever looks at all the YubiKeys at once.
+    let (der, key) = twice(false);
+    assert!(matches!(Authority::load(&der, key), Err(Error::NotCa)));
+    // One that says it is a CA but whose key usage cannot be read is no CA
+    // to sign with either.
+    let (der, key) = twice(true);
+    assert!(matches!(Authority::load(&der, key), Err(Error::NotCa)));
+    assert!(matches!(
+        yca_core::issuing_ca_fits(&der, "Issuing CA", at),
+        Err(Error::NotCa)
+    ));
+}
+
+#[test]
 fn an_expired_ca_issues_nothing() {
     let at = now();
     let (root, issuing) = two_tier(ec_key, at);

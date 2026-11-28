@@ -255,6 +255,14 @@ mod tests {
             verdicts(devices_view(connected(), None, None)),
             [None, None, None]
         );
+
+        // Whether each has room for a CA below it: the root the app made
+        // has, the issuing CAs below roots have not.
+        let view = serde_json::to_value(devices_view(connected(), None, None)).unwrap();
+        let room: Vec<_> = (0..3)
+            .map(|at| view["usable"][at]["ca"]["allowsCaBelow"].clone())
+            .collect();
+        assert_eq!(room, [true, false, false]);
     }
 
     #[test]

@@ -21,6 +21,8 @@ export const t = {
   adoptRootOnly: "Start from the root CA",
   adoptHint:
     "The app creates a workspace folder for this CA in a place you choose, and copies both CA certificates into it. Nothing on the YubiKeys changes, and you are not asked for a PIN.",
+  adoptHintNoRoom:
+    "The app creates a workspace folder for this CA in a place you choose, and copies the root CA certificate into it. Its certificate allows no CA below it, so it signs every certificate itself. Nothing on the YubiKey changes, and you are not asked for a PIN.",
   adoptHintRootOnly:
     "The app creates a workspace folder for this CA in a place you choose, and copies the root CA certificate into it. If the CA has an issuing CA, you can add it later, once its YubiKey is connected. Nothing on the YubiKey changes, and you are not asked for a PIN.",
   // Said where someone decides where the workspace goes.
@@ -37,6 +39,8 @@ export const t = {
       : "The app makes a CA on these YubiKeys, step by step, and a workspace folder for it.",
   adoptOneRoot: "More than one root CA is connected. Leave in only the one to start from.",
   leftOut: "Signed by a different root CA. It will be left out.",
+  // An issuing CA of a root whose certificate allows no CA below it.
+  leftOutNoRoom: "Its root CA allows no CA below it. It will be left out.",
   adoptWhere: "Where should the workspace folder go?",
   workspaceFolderName: (rootCa: string) => `${rootCa} workspace`,
   issuingFound: (name: string, serial: number) =>

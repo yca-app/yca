@@ -78,6 +78,10 @@ pub struct DeviceCaView {
     /// connected YubiKey. `None` for a root CA, and when there is no such
     /// root to check against.
     pub signed_by_root: Option<bool>,
+    /// Whether its certificate has room for a CA below it. A root CA from
+    /// another tool may have none: a workspace started from it has no
+    /// issuing CA, whatever is connected.
+    pub allows_ca_below: bool,
     /// With a workspace open: whether this is, to the byte, the CA
     /// certificate the workspace has for this role. A YubiKey holds the
     /// real one, so `false` on the workspace's own key means the folder
@@ -264,6 +268,10 @@ pub fn devices_view(
                     signed_by_root: root_certificate_der
                         .filter(|_| ca.role == CaRole::Issuing)
                         .map(|root| ca.is_signed_by(root)),
+                    // A certificate that cannot be read says nothing
+                    // against it here; whatever is made below it asks
+                    // again.
+                    allows_ca_below: ca_allows_a_ca_below(&ca.certificate_der).unwrap_or(true),
                     matches_workspace: workspace.map(|workspace| match ca.role {
                         CaRole::Root => workspace.root == ca.certificate_der,
                         CaRole::Issuing => {

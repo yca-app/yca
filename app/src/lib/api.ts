@@ -29,6 +29,10 @@ export interface DeviceCa {
    * YubiKey. `null` for a root CA and when there is no such root.
    */
   signedByRoot: boolean | null;
+  /** Whether its certificate has room for a CA below it. A root CA from
+   *  another tool may have none: a workspace started from it has no
+   *  issuing CA, whatever is connected. */
+  allowsCaBelow: boolean;
   /**
    * With a workspace open: whether this is exactly the CA certificate the
    * workspace has for this role. `null` with no workspace open.
@@ -841,8 +845,9 @@ let previewAlone = false;
 
 // What is plugged in before a PKI is open, chosen in the address bar:
 // `?keys=stranger` is a root with the issuing CA of some other PKI,
-// `?keys=root` the root alone, `?keys=final` a root alone whose certificate
-// has no room for a CA below it, `?keys=roots` two roots, `?keys=new` two
+// `?keys=root` the root alone, `?keys=final` a root whose certificate has
+// no room for a CA below it with the issuing CA it signed all the same,
+// `?keys=roots` two roots, `?keys=new` two
 // YubiKeys fresh from the box, `?keys=old` one of them with firmware too
 // old for a CA, `?keys=half` one with a PIN of its own over the factory
 // PUK; anything else is a root with its own
@@ -881,6 +886,7 @@ const sampleKey = (
     touchEveryTime: true,
     keyMatchesCertificate: true,
     signedByRoot,
+    allowsCaBelow: role === "root" && !(previewKeys === "final" && serial === 20000001),
     matchesWorkspace: previewHasPki ? true : null,
   },
 });
@@ -1297,7 +1303,7 @@ const sample = {
       half: [fresh(30000001), half(30000004)],
       stranger: [sampleKey(20000003, "issuing", "Lab Issuing CA", 900, false), root],
       root: [root],
-      final: [root],
+      final: [root, issuing],
       // With two roots there is no telling which one an issuing CA is
       // checked against.
       roots: [

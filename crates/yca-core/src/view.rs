@@ -419,10 +419,10 @@ pub fn certificate_view(store: &Store, record: &Record, now: OffsetDateTime) -> 
         issued_by: role_name(record.issued_by),
         issued_at: timestamp(record.issued_at),
         not_after: timestamp(record.not_after),
-        status: match record.status(now) {
-            // Revoked along with the issuing CA that signed it: devices
-            // that have the root CA's list refuse it like any other.
-            Status::Valid | Status::ExpiresSoon if issuer == "revoked" => "revoked",
+        // Revoked along with the issuing CA that signed it, where that one
+        // was: devices that have the root CA's list refuse it like any
+        // other.
+        status: match store.status_of(record, now) {
             Status::Valid => "valid",
             Status::ExpiresSoon => "expires-soon",
             Status::Expired => "expired",

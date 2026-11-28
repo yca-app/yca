@@ -488,7 +488,9 @@ impl Record {
         [self.not_after - EXPIRES_SOON, self.not_after]
     }
 
-    /// Where this certificate stands at `now`.
+    /// Where this certificate stands at `now`, by what its entry says.
+    /// What a client shows is [`Store::status_of`], which counts in the CA
+    /// that signed it as well.
     pub fn status(&self, now: OffsetDateTime) -> Status {
         if self.revoked_at.is_some() {
             Status::Revoked
@@ -997,6 +999,23 @@ impl Store {
             .iter()
             .filter(|_| record.issued_by == CaRole::Issuing)
             .find(|ca| ca.key_id.as_deref() == Some(issuer))
+    }
+
+    /// Where a certificate stands at `now`, the CA that signed it counted
+    /// in: one of an issuing CA that was replaced and then revoked by the
+    /// root CA is revoked with it, as devices that have the root's list
+    /// take it. What every client shows of a certificate.
+    pub fn status_of(&self, record: &Record, now: OffsetDateTime) -> Status {
+        match record.status(now) {
+            Status::Valid | Status::ExpiresSoon
+                if self
+                    .retired_issuer(record)
+                    .is_some_and(|ca| ca.revoked_at.is_some()) =>
+            {
+                Status::Revoked
+            }
+            status => status,
+        }
     }
 
     /// Marks a replaced issuing CA as revoked, for when its YubiKey may be

@@ -1343,13 +1343,16 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
         say!(
             "{:<14}{:<14}{:<12}{:<15}{:<9}{:<group_width$}{}{}",
             short(&record.serial),
-            status_name(record.status(now)),
+            // As every client shows it: revoked with its CA, where that
+            // CA was revoked.
+            status_name(store.status_of(record, now)),
             record.not_after.date().to_string(),
             profile_name(record.profile),
-            match record.issued_by {
-                CaRole::Root => "root",
-                CaRole::Issuing if store.retired_issuer(record).is_some() => "replaced",
-                CaRole::Issuing => "issuing",
+            match (record.issued_by, store.retired_issuer(record)) {
+                (CaRole::Root, _) => "root",
+                (CaRole::Issuing, Some(ca)) if ca.revoked_at.is_some() => "revoked",
+                (CaRole::Issuing, Some(_)) => "replaced",
+                (CaRole::Issuing, None) => "issuing",
             },
             match (&record.group, group_width) {
                 (_, 0) => String::new(),

@@ -340,10 +340,12 @@ fn added_issuing(app: &AppHandle, mut request: IssuingAddition) -> Result<PkiVie
                 )
             } else {
                 // The sidebar offers a connected issuing CA of this root
-                // to a workspace that has none.
+                // to a workspace that has none, and another program may
+                // have given it one meanwhile.
                 format!(
                     "the issuing CA was created on its YubiKey, but could not be entered into \
-                     the workspace: {e}. Cancel; the sidebar offers to use it as the issuing CA"
+                     the workspace: {e}. Cancel; while the workspace has no issuing CA, the \
+                     sidebar offers to use this one"
                 )
             })
         })?;

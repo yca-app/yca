@@ -146,6 +146,13 @@ if [ "$signed" = yes ]; then
     fi
     [ -z "$(git status --porcelain)" ] ||
         fail "the working tree has changes; a release is built from a commit"
+    # A tag of this version that is there already has to name this commit:
+    # the release goes out under that tag, and names its commit as the
+    # source of what is in it. This sees the tags of this clone; the
+    # release workflow asks GitHub.
+    tagged=$(git rev-parse -q --verify "refs/tags/v$version^{commit}") || tagged=
+    [ -z "$tagged" ] || [ "$tagged" = "$(git rev-parse HEAD)" ] ||
+        fail "the tag v$version names another commit, $tagged; a release is built from the commit its tag names"
 
     # A release can be followed by another only if it is signed once more,
     # with a key of the project's own: the app updates itself to nothing

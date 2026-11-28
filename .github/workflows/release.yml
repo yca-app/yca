@@ -102,6 +102,30 @@ jobs:
             exit 1
           fi
 
+      # A tag of this version that is there already has to name this
+      # commit. GitHub attaches a release to the tag of its name if there is
+      # one, whatever commit the release was built from, and the release
+      # would then name source that its files were not built from. The
+      # third job asks again before it drafts.
+      - name: No tag of this version names another commit
+        if: ${{ !inputs.rehearsal }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./app/package.json").version')
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version")
+          named=$(printf '%s' "$refs" | jq -r --arg ref "refs/tags/v$version" \
+            '.[] | select(.ref == $ref) | .object.type + " " + .object.sha')
+          # A tag with a message names its commit through an object of its
+          # own.
+          while [ "${named%% *}" = tag ]; do
+            named=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${named#* }" --jq '.object.type + " " + .object.sha')
+          done
+          if [ -n "$named" ] && [ "$named" != "commit $GITHUB_SHA" ]; then
+            echo "::error::The tag v$version names another commit, ${named#* }. A release is built from the commit its tag names: delete that tag if no release was made from it, or give this commit the next version."
+            exit 1
+          fi
+
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal
@@ -346,12 +370,26 @@ jobs:
             echo "::error::Release v$version is published already. A fix gets the next version."
             exit 1
           fi
+          # The first job also refuses a tag of this version on another
+          # commit, and one may have been pushed since. A draft is attached
+          # to that tag if there is one, whatever its target says.
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version")
+          named=$(printf '%s' "$refs" | jq -r --arg ref "refs/tags/v$version" \
+            '.[] | select(.ref == $ref) | .object.type + " " + .object.sha')
+          while [ "${named%% *}" = tag ]; do
+            named=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${named#* }" --jq '.object.type + " " + .object.sha')
+          done
+          if [ -n "$named" ] && [ "$named" != "commit $GITHUB_SHA" ]; then
+            echo "::error::The tag v$version names another commit, ${named#* }. A release is built from the commit its tag names: delete that tag if no release was made from it, or give this commit the next version."
+            exit 1
+          fi
           # A draft that an earlier run left is replaced by this one.
           if [ "$release" = "true" ]; then
             gh release delete "v$version" --yes
           fi
           # No tag is made yet. Publishing the draft makes one on this
-          # commit, unless a tag of that name was pushed before.
+          # commit, unless a tag of that name, on this commit, was pushed
+          # before.
           gh release create "v$version" --draft --target "$GITHUB_SHA" \
             --title "CA for YubiKey $version" \
             --notes-file target/release-parts/release-notes.md \

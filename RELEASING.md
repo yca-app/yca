@@ -98,7 +98,7 @@ What the workflow leaves is a draft release named after the version, which only 
 - `CA-for-YubiKey-<version>.app.tar.gz.sig`, the signature of that archive,
 - `latest.json`, which an installed app asks for when it looks for a newer version: the version, what changed, and where the archive is.
 
-No tag exists yet. The workflow also refuses to build a version that is published already.
+No tag exists yet. The workflow also refuses to build a version that is published already, or one that has a tag on another commit: GitHub would attach the release to that tag, and the release would name a commit its files were not built from.
 
 With "rehearsal" ticked (`gh workflow run release.yml --ref main -f rehearsal=true`), the workflow builds, signs and notarises in the same way but drafts nothing: the third machine does not start, and the files stay with the run for a day, except the archive for updates, its signature and `latest.json`. The archive is signed with the real update key, and an installed app would accept it as an update to this version. A rehearsal is for trying out a change to the workflow or to the script.
 
@@ -132,7 +132,7 @@ git push origin v1.0.1
 gh release edit v1.0.1 --draft=false --latest
 ```
 
-Published without the tag pushed first, the release gets a tag from GitHub, on the same commit but without a message.
+Published without the tag pushed first, the release gets a tag from GitHub, on the same commit but without a message. If `git push` refuses the tag because GitHub has one of that name already, do not publish: the release would be attached to that tag, whichever commit it names.
 
 From that moment the apps that are installed find the new version. Try it at once: open the release before this one, choose Check for Updates… in its menu, and let it install. It has to start again as the new version and say so. If it does not, the archive or `latest.json` of the release is at fault and can be put right there, without a new version.
 

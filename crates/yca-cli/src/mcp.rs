@@ -368,13 +368,27 @@ impl Server {
             // back: the window closes its dialog, or does not show it.
             "cancel_request" => {
                 let id = text(arguments, "request_id")?;
-                self.waiting.remove(&id).ok_or_else(|| {
+                let (mut desk, _) = self.waiting.remove(&id).ok_or_else(|| {
                     anyhow!("no request {id} is waiting; it has ended or was never made")
                 })?;
+                // The person may have finished it before it was taken back:
+                // what the window has said by now is heard first.
+                while let Ok(Some(reply)) = desk.wait(Duration::from_millis(20)) {
+                    match reply {
+                        Reply::Done { result } => {
+                            return Ok(json!({ "state": "done", "result": result }));
+                        }
+                        Reply::Declined => return Ok(declined()),
+                        Reply::Failed { message } => bail!(message),
+                        Reply::Queued | Reply::Shown => {}
+                    }
+                }
                 Ok(json!({
                     "state": "cancelled",
                     "message": "The request is taken back: its dialog is closed, or it is not \
-                                shown.",
+                                shown. If the person had confirmed it already, it is carried out \
+                                all the same, and you are not told how it ended; look at the \
+                                workspace to see.",
                 }))
             }
             other => bail!("yca has no tool called {other}"),
@@ -434,13 +448,7 @@ impl Server {
                 Some(Reply::Done { result }) => {
                     return Ok(json!({ "state": "done", "result": result }));
                 }
-                Some(Reply::Declined) => {
-                    return Ok(json!({
-                        "state": "declined",
-                        "message": "The person closed the dialog without doing it. Do not ask \
-                                    again unless they tell you to.",
-                    }));
-                }
+                Some(Reply::Declined) => return Ok(declined()),
                 Some(Reply::Failed { message }) => bail!(message),
                 None if heard != Heard::Nothing => return Ok(self.not_yet(id, desk, heard)),
                 None => bail!("the app took the request and said nothing about it; ask again"),
@@ -475,6 +483,15 @@ impl Server {
             })
         }
     }
+}
+
+/// What an agent is told of a request the person turned down.
+fn declined() -> Value {
+    json!({
+        "state": "declined",
+        "message": "The person closed the dialog without doing it. Do not ask again unless they \
+                    tell you to.",
+    })
 }
 
 /// What the window has said of a request so far.
@@ -941,7 +958,7 @@ fn tools() -> Value {
         tool(
             "cancel_request",
             "Take back a request",
-            "Takes back a request that returned state waiting or queued: its dialog in the app's window is closed, or it is not shown. The person is not asked.".to_owned(),
+            "Takes back a request that returned state waiting or queued: its dialog in the app's window is closed, or it is not shown. The person is not asked. One the person has confirmed already is carried out all the same; if the window had said how it ended, that is the answer.".to_owned(),
             json!({ "request_id": { "type": "string", "description": "The request_id that came with state waiting or queued." } }),
             &["request_id"],
             changes,

@@ -630,3 +630,55 @@ fn a_request_that_is_taken_back_leaves_the_window() {
     let (failed, _) = agent.call("cancel_request", json!({ "request_id": id }));
     assert!(failed);
 }
+
+#[test]
+fn a_request_finished_before_it_is_taken_back_is_told_as_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    workspace(&path);
+    let folder = path.to_str().unwrap().to_owned();
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+
+    // The window: busy at first, then the person signs, before the agent
+    // gets round to taking the request back.
+    let (signed, told_signed) = std::sync::mpsc::channel();
+    let window = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let mut stream = stream;
+        writeln!(stream, r#"{{"state":"queued"}}"#).unwrap();
+        writeln!(stream, r#"{{"state":"shown"}}"#).unwrap();
+        writeln!(stream, r#"{{"state":"done","result":{{"number":4}}}}"#).unwrap();
+        signed.send(()).unwrap();
+        // Kept open until the server lets go of it.
+        let mut rest = String::new();
+        let _ = BufReader::new(stream).read_line(&mut rest);
+    });
+
+    let mut agent = Agent::start(&socket);
+    agent.ask(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Agent" } }),
+    );
+    let (failed, said) = agent.call(
+        "sign_revocation_list",
+        json!({ "workspace": folder, "ca": "issuing" }),
+    );
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "queued");
+    let id = said["request_id"].as_str().unwrap().to_owned();
+    told_signed.recv().unwrap();
+
+    // Taking it back now would say that nothing came of it. What came of
+    // it is what the agent hears.
+    let (failed, said) = agent.call("cancel_request", json!({ "request_id": id }));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done", "{said}");
+    assert_eq!(said["result"]["number"], 4);
+    drop(agent);
+    window.join().unwrap();
+}

@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { api, type Certificate, type Files, type Pki, type Repackaged } from "@/lib/api";
+import { useForgetOnClose } from "@/lib/forget";
 import { t } from "@/lib/text";
 
 interface Props {
@@ -84,6 +85,13 @@ export function RepackageDialog({ open, onOpenChange, certificate, path, onDone,
     (!locked || opens !== "") &&
     (!intoOne || (password !== "" && password === passwordRepeat));
 
+  // The passwords of the files are not kept once the dialog is gone.
+  useForgetOnClose(open, () => {
+    setOpens("");
+    setPassword("");
+    setPasswordRepeat("");
+  });
+
   async function run() {
     if (!certificate) return;
     setBusy(true);
@@ -98,6 +106,9 @@ export function RepackageDialog({ open, onOpenChange, certificate, path, onDone,
         p12Compatible: intoOne && compatible,
       });
       onDone(done.pki);
+      setOpens("");
+      setPassword("");
+      setPasswordRepeat("");
       setWritten(done);
     } catch (reason) {
       setError(String(reason));

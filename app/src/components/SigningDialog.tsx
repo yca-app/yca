@@ -44,6 +44,7 @@ import {
   type Profile,
   type ReadRequest,
 } from "@/lib/api";
+import { useForgetOnClose } from "@/lib/forget";
 import { profileIcon, profiles } from "@/lib/profiles";
 import { commonName, formatDate, t } from "@/lib/text";
 import { cn } from "@/lib/utils";
@@ -281,6 +282,14 @@ export function SigningDialog({
     );
   }, [open, task]);
 
+  // A PIN and the passwords of files are not kept once the dialog is gone.
+  useForgetOnClose(open, () => {
+    setPin("");
+    setPassword("");
+    setPasswordRepeat("");
+    setOpens("");
+  });
+
   // The program that asked is told how it ended, once: done, or put away.
   const answered = useRef(false);
   const tell = (reply: AgentReply) => {
@@ -513,6 +522,10 @@ export function SigningDialog({
         });
       }
       setPin("");
+      // The new file has its password by now, and the old one was opened.
+      setPassword("");
+      setPasswordRepeat("");
+      setOpens("");
       goTo("done");
       onProgress?.("done");
       onSigned();

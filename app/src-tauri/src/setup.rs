@@ -22,7 +22,7 @@ use yca_core::{
     Authority, CaKeyType, Error, NewCa, Store, YubiKeySigner, change_pin, finish_protecting,
     protect_yubikey, reset_piv, unblock_pin,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::adopt::keep_attestation;
 use crate::issue::{Failure, TOUCH_EVENT, locate_ca, other};
@@ -42,6 +42,17 @@ pub struct KeySetup {
     new_puk: Option<String>,
     /// Destroy what slot 9c holds now and put the new CA there.
     replace: bool,
+}
+
+impl Drop for KeySetup {
+    /// The PIN and the PUK go with the request. They are copied out of it
+    /// into wiped buffers only.
+    fn drop(&mut self) {
+        self.pin.zeroize();
+        if let Some(puk) = &mut self.new_puk {
+            puk.zeroize();
+        }
+    }
 }
 
 /// A root CA that now exists on its YubiKey.

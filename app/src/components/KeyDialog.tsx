@@ -16,6 +16,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, type CaRole, type Device, type Failure, type ResetInventory } from "@/lib/api";
+import { useForgetOnClose } from "@/lib/forget";
 import { slotHolds, t } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
@@ -106,6 +107,15 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
     // whenever the key is looked at again.
   }, [open, task]);
 
+  const forgetSecrets = () => {
+    setCurrent("");
+    setPin("");
+    setPinRepeat("");
+    setPuk("");
+    setPukRepeat("");
+  };
+  useForgetOnClose(open, forgetSecrets);
+
   // A changed PIN needs no more than a glance, so the dialog closes by
   // itself. After a reset it stays: it says what the PIN is now.
   useEffect(() => {
@@ -147,6 +157,8 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
       else if (task === "finish")
         await api.finishProtecting({ serial, pin: current, newPuk: withPuk ? puk : null });
       else await api.resetKey(serial);
+      // The form is put away; what was typed into it goes with it.
+      forgetSecrets();
       setDone(true);
     } catch (reason) {
       const failure = reason as Failure;

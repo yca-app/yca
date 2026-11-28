@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Check,
   Fingerprint,
   LoaderCircle,
@@ -35,6 +36,8 @@ interface Props {
    *  its first, where the root CA has signed everything itself so far, or
    *  one to take the place of the issuing CA it has. */
   workspace?: Pki;
+  /** The program that asked for the wizard, where one did. */
+  askedBy?: string | null;
   onCancel: () => void;
   /** Called with the workspace of the certificate authority just made, or
    *  with the open one as it is after its issuing CA was added, once the
@@ -52,7 +55,7 @@ type Step = "count" | "keys" | "root" | "issuing";
  * This is the one place where the app writes to a YubiKey, so every step
  * says what it is about to do to which key.
  */
-export function SetupWizard({ devices, workspace, onCancel, onCreated }: Props) {
+export function SetupWizard({ devices, workspace, askedBy, onCancel, onCreated }: Props) {
   const [step, setStep] = useState<Step>(workspace ? "keys" : "count");
   // One YubiKey holds the whole authority: a root CA and nothing else.
   const [alone, setAlone] = useState(false);
@@ -140,6 +143,16 @@ export function SetupWizard({ devices, workspace, onCancel, onCreated }: Props) 
             </p>
           </div>
         </div>
+
+        {/* Who asks, when it is not the person at the window. */}
+        {askedBy && !made && (
+          <p className="mb-5 flex items-start gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+            <Bot className="mt-0.5 size-4 shrink-0 text-primary" />
+            <span>
+              <span className="font-medium">{t.agent.asks(askedBy)}</span> {t.agent.checkSetup}
+            </span>
+          </p>
+        )}
 
         {made && (
           <Finished

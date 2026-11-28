@@ -122,6 +122,9 @@ export default function App() {
   // Whether the same wizard is up to give the open workspace a new issuing
   // CA: its first, or one in place of the issuing CA it has.
   const [adding, setAdding] = useState(false);
+  // The program that asked for the wizard, where one did: the wizard says
+  // so, as every dialog a program asks for does.
+  const [setupAskedBy, setSetupAskedBy] = useState<string | null>(null);
   // What the user is being asked to confirm, and whether the question is up.
   const [asked, setAsked] = useState<Confirmation | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -560,14 +563,12 @@ export default function App() {
         if (wanted.issuing && !pki) return failed(t.agent.noWorkspace);
         // Said before the wizard is put up for nothing.
         if (wanted.issuing && pki && !pki.root.allowsCaBelow) return failed(t.agent.noRoom);
-        // The wizard for a new authority starts where no workspace is open.
+        // The wizard for a new authority goes over the open workspace,
+        // which is still there when it is cancelled.
         show = () => {
+          setSetupAskedBy(from);
           if (wanted.issuing) setAdding(true);
-          else {
-            meant.current = null;
-            setPki(null);
-            setCreating(true);
-          }
+          else setCreating(true);
         };
         break;
       case "issue":
@@ -808,10 +809,11 @@ export default function App() {
     </>
   );
 
-  if (!pki && creating) {
+  if (creating) {
     return withQuestion(
       <SetupWizard
         devices={devices}
+        askedBy={setupAskedBy}
         onCancel={() => setCreating(false)}
         onCreated={(created) => {
           setCreating(false);
@@ -828,7 +830,10 @@ export default function App() {
           error={error}
           onOpen={pickFolder}
           onStartFromKeys={startFromKeys}
-          onCreate={() => setCreating(true)}
+          onCreate={() => {
+            setSetupAskedBy(null);
+            setCreating(true);
+          }}
           onKeyTask={(device, task) => {
             setKeyAsked({ device, task });
             setKeyOpen(true);
@@ -855,6 +860,7 @@ export default function App() {
       <SetupWizard
         devices={devices}
         workspace={pki}
+        askedBy={setupAskedBy}
         onCancel={() => setAdding(false)}
         onCreated={(extended) => {
           setAdding(false);
@@ -909,8 +915,14 @@ export default function App() {
         onOpenAnother={pickFolder}
         onRefresh={refreshDevices}
         onAdoptIssuing={adoptIssuing}
-        onAddIssuing={() => setAdding(true)}
-        onReplaceIssuing={() => setAdding(true)}
+        onAddIssuing={() => {
+          setSetupAskedBy(null);
+          setAdding(true);
+        }}
+        onReplaceIssuing={() => {
+          setSetupAskedBy(null);
+          setAdding(true);
+        }}
         onRevokeReplaced={askRevokeCa}
         onKeyTask={(device, task) => {
           setKeyAsked({ device, task });

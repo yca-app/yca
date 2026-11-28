@@ -37,6 +37,7 @@ What changed in each release, written for the people who use the app. The format
 - **An agent can take back a request it no longer wants.** `yca mcp` told an agent that a request it stopped waiting for was taken back, but the request stayed with the window as long as the session ran, and its dialog could come up long after. The new tool `cancel_request` takes it back, and the agent is told how long a request stays.
 - **A certificate that expires while the window is open is shown as expired.** What the window said of a certificate was worked out when the workspace was read, and the workspace was read again only when a file changed. It is now read again when a certificate starts to expire soon or has expired, and once an hour at the least.
 - **A request from an agent waits while you choose a folder or pick rows.** Neither counted as being in the middle of something, and a request came up over them; a folder chosen then could change the workspace under its dialog. And when a workspace closed with one of its dialogs open, because its folder went, that dialog stayed open behind the start screen, kept later requests waiting, and came back over the next workspace. It is now put away, and an agent that waited for it is told that the workspace was closed.
+- **The wizard says which program asked for it.** Every dialog an agent asks for says who asks, except the wizard that creates a CA. It now does too, and a workspace that was open stays open behind it: Cancel goes back to it, not to the start screen.
 
 ## 1.0.2 (2026-11-28)
 

@@ -39,6 +39,9 @@ interface Props {
   asked: Confirmation | null;
   /** Called with the workspace as it is afterwards. */
   onDone: (pki: Pki) => void;
+  /** Told when it starts doing what was confirmed, and when that is over.
+   *  In between, the question is not one to take away any more. */
+  onBusy?: (busy: boolean) => void;
 }
 
 /**
@@ -46,38 +49,48 @@ interface Props {
  * revoking a certificate, deleting one from the list, revoking an issuing
  * CA that was replaced.
  */
-export function ConfirmDialog({ open, onOpenChange, asked, onDone }: Props) {
+export function ConfirmDialog({ open, onOpenChange, asked, onDone, onBusy }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Whoever asked is told how it ended, once.
-  const settled = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    settled.current = false;
+    if (open) setError(null);
   }, [open, asked]);
-  const settle = (done: boolean) => {
-    if (settled.current) return;
-    settled.current = true;
-    asked?.onSettled?.(done);
+  // The question that is up at this moment, for an answer that comes
+  // after a wait to find out whether it is still the one it belongs to.
+  const shown = useRef<Confirmation | null>(null);
+  shown.current = open ? asked : null;
+  // Whoever asked is told how it ended, once. It is kept by question: what
+  // became of one is never taken for the answer to another.
+  const settled = useRef(new WeakSet<Confirmation>());
+  const settle = (question: Confirmation, done: boolean) => {
+    if (settled.current.has(question)) return;
+    settled.current.add(question);
+    question.onSettled?.(done);
   };
+  // Once it is being done, there is nothing left to say no to. Putting
+  // the question away then would tell a program that asked "declined"
+  // about something that goes on and is done a moment later.
   const close = () => {
-    settle(false);
+    if (busy) return;
+    if (asked) settle(asked, false);
     onOpenChange(false);
   };
 
   async function confirm() {
-    if (!asked) return;
+    if (!asked || busy) return;
+    const question = asked;
     setBusy(true);
+    onBusy?.(true);
     try {
-      onDone(await asked.run());
-      settle(true);
-      onOpenChange(false);
+      onDone(await question.run());
+      settle(question, true);
+      if (shown.current === question) onOpenChange(false);
     } catch (reason) {
-      setError(String(reason));
+      if (shown.current === question) setError(String(reason));
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   }
 
@@ -93,6 +106,7 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone }: Props) {
           when a program's question came up. */}
       <DialogContent
         className="sm:max-w-[calc(28rem+6px)]"
+        showCloseButton={!busy}
         onInteractOutside={(event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -119,7 +133,7 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone }: Props) {
           </p>
         )}
         <DialogFooter>
-          <Button variant="ghost" className="mr-auto" onClick={close}>
+          <Button variant="ghost" className="mr-auto" disabled={busy} onClick={close}>
             {t.cancel}
           </Button>
           <Button variant="destructive" disabled={busy} onClick={() => void confirm()}>

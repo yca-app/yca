@@ -123,6 +123,8 @@ export default function App() {
   // What the user is being asked to confirm, and whether the question is up.
   const [asked, setAsked] = useState<Confirmation | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // Whether what was confirmed is being done this very moment.
+  const [confirmedRuns, setConfirmedRuns] = useState(false);
   // The YubiKey that is getting a PIN of its own, and whether that is up.
   const [keyAsked, setKeyAsked] = useState<{ device: Device; task: KeyTask } | null>(null);
   const [keyOpen, setKeyOpen] = useState(false);
@@ -605,7 +607,8 @@ export default function App() {
 
   // The program behind a request has gone. A request that still waited is
   // forgotten; a dialog it had opened is closed, unless the YubiKey is
-  // signing this very moment or the result is already there.
+  // signing this very moment or the result is already there, or what the
+  // person confirmed is being done.
   const forget = useRef<(id: string) => void>(() => {});
   forget.current = (id) => {
     const at = waiting.current.findIndex((request) => request.id === id);
@@ -614,7 +617,7 @@ export default function App() {
       return;
     }
     if (signing && task.asked?.id === id && progress === "filling") setSigning(false);
-    if (confirming && asked?.requestId === id) setConfirming(false);
+    if (confirming && asked?.requestId === id && !confirmedRuns) setConfirming(false);
   };
 
   useEffect(() => {
@@ -978,6 +981,7 @@ export default function App() {
         onOpenChange={setConfirming}
         asked={asked}
         onDone={showChanged}
+        onBusy={setConfirmedRuns}
       />
       {updates.dialog}
     </div>

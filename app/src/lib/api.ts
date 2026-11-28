@@ -177,6 +177,10 @@ export interface Pki {
   /** Issuing CAs that were replaced, oldest first. */
   retired: RetiredCa[];
   certificates: Certificate[];
+  /** The next moment at which something shown changes with time alone: a
+   *  certificate that expires soon or has expired, or a revocation list
+   *  that is due. `null` if nothing ever will. */
+  nextChange: string | null;
 }
 
 /**
@@ -1509,6 +1513,7 @@ const sample = {
         : null,
       retired: previewRetired.map((ca) => ({ ...ca })),
       certificates: register().map((entry) => ({ ...entry })),
+      nextChange: null,
     };
   },
 };

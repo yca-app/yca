@@ -120,6 +120,11 @@ pub struct PkiView {
     /// Issuing CAs that were replaced, oldest first.
     pub retired: Vec<RetiredView>,
     pub certificates: Vec<CertificateView>,
+    /// The next moment at which something shown here changes with time
+    /// alone, a certificate that expires soon or has expired, or a
+    /// revocation list that is due: for a client to look again then. `None`
+    /// if nothing ever will.
+    pub next_change: Option<String>,
 }
 
 /// An issuing CA that was replaced. Its certificates stay valid unless
@@ -327,7 +332,19 @@ pub fn workspace(store: &Store) -> Result<PkiView, Error> {
             revocation: revocation_view(store, role, now),
         })
     };
+    let lists_due = [CaRole::Root, CaRole::Issuing]
+        .into_iter()
+        .filter_map(|role| store.crl_status(role, now).ok()?.next_update);
+    let next_change = store
+        .records()
+        .iter()
+        .flat_map(Record::status_changes)
+        .chain(lists_due)
+        .filter(|at| *at > now)
+        .min()
+        .map(timestamp);
     Ok(PkiView {
+        next_change,
         root: ca_view(CaRole::Root)
             .ok_or_else(|| Error::Store("the workspace folder has no root CA".to_owned()))?,
         issuing: ca_view(CaRole::Issuing),

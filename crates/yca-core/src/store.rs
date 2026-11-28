@@ -476,6 +476,14 @@ pub enum Status {
 }
 
 impl Record {
+    /// The moments at which what [`Record::status`] says of it changes
+    /// with time alone: it starts to expire soon, and it has expired. The
+    /// end counts for a revoked one too: a list that has to name it does
+    /// not need to any more.
+    pub fn status_changes(&self) -> [OffsetDateTime; 2] {
+        [self.not_after - EXPIRES_SOON, self.not_after]
+    }
+
     /// Where this certificate stands at `now`.
     pub fn status(&self, now: OffsetDateTime) -> Status {
         if self.revoked_at.is_some() {

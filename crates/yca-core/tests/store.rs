@@ -3177,3 +3177,34 @@ fn whoever_watches_a_workspace_is_told_when_a_change_is_finished() {
         .unwrap();
     assert_ne!(Store::stamp(&dir).unwrap(), before);
 }
+
+#[test]
+fn the_view_of_a_workspace_says_when_a_status_changes_with_time() {
+    let mut pki = pki();
+    // Nothing issued: nothing changes with time but a revocation list
+    // that is due, and none was signed.
+    assert_eq!(
+        yca_core::view::workspace(&pki.store).unwrap().next_change,
+        None
+    );
+
+    let at = now();
+    let mut issue = |name: &str, days: i64| {
+        let request = LeafRequest::tls_server([name])
+            .unwrap()
+            .valid_for(Duration::days(days))
+            .unwrap();
+        let issued = pki.issuing.issue(&request, &key(), at).unwrap();
+        let folder = pki.store.new_certificate_folder(name, None).unwrap();
+        pki.store
+            .record_in(&folder, &issued, &request, CaRole::Issuing, None, at)
+            .unwrap()
+            .not_after
+    };
+    // One that expires soon already, and is next to change when it has
+    // expired; and one that is far from expiring soon.
+    let soon = issue("soon.home.example", 10);
+    issue("later.home.example", 300);
+    let shown = yca_core::view::workspace(&pki.store).unwrap();
+    assert_eq!(shown.next_change, Some(yca_core::view::timestamp(soon)));
+}

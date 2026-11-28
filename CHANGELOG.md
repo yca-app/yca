@@ -35,6 +35,7 @@ What changed in each release, written for the people who use the app. The format
 - **The trust dialog hands out the root certificate of the workspace that is open.** It kept the file it had found the last time, and showed it while it looked for the one of the workspace open now, or for good where that look failed: Show in Finder then led to the root certificate of the workspace that was open before, under the name of this one.
 - **A program cannot hear the answers to the request of another.** The app knew a request from an agent by the id the program gave it. Another program that gave the same id got the answers to that request, or took it back when it hung up. The app now gives each request an id of its own.
 - **An agent can take back a request it no longer wants.** `yca mcp` told an agent that a request it stopped waiting for was taken back, but the request stayed with the window as long as the session ran, and its dialog could come up long after. The new tool `cancel_request` takes it back, and the agent is told how long a request stays.
+- **A certificate that expires while the window is open is shown as expired.** What the window said of a certificate was worked out when the workspace was read, and the workspace was read again only when a file changed. It is now read again when a certificate starts to expire soon or has expired, and once an hour at the least.
 
 ## 1.0.2 (2026-11-28)
 

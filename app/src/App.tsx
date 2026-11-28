@@ -260,6 +260,21 @@ export default function App() {
       });
   }, [lookAgain]);
 
+  // What is shown of a certificate changes with time alone: it expires
+  // soon, then it has expired. The window looks at the workspace again at
+  // that moment, as it does when a file changes, and once an hour at the
+  // least, which also puts right a clock that was asleep.
+  useEffect(() => {
+    if (!pki) return;
+    const path = pki.path;
+    const until = pki.nextChange === null ? Infinity : Date.parse(pki.nextChange) - Date.now();
+    const timer = window.setTimeout(
+      () => void lookAgain(path),
+      Math.max(1000, Math.min(until + 1000, 60 * 60 * 1000)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [pki, lookAgain]);
+
   // Another program may change the workspace: the command line, or an
   // agent working through it. The window asks every second whether anything
   // was written and looks again when it was, so that what they do shows up

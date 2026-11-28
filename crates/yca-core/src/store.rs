@@ -203,7 +203,9 @@ struct Meta {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
-    #[serde(default, rename = "certificate")]
+    /// Written also where it is empty, as `certificate = []`: a register
+    /// without it was not written by yca. See [`read_register`].
+    #[serde(rename = "certificate")]
     certificates: Vec<Record>,
     /// What is left of revoked certificates that were deleted from the
     /// register before they expired.
@@ -581,10 +583,12 @@ impl Store {
         // A register without the list of CAs is what is left of a
         // workspace, and the only record of what it issued. An empty one
         // records nothing: it is what a workspace that could not be
-        // finished leaves, and starting again there has to work.
+        // finished leaves, and starting again there has to work. A file
+        // that was emptied is not one, nor one that cannot be read: what
+        // it held is not known.
         let register = dir.join(INDEX_FILE);
         let nothing_in_it = || {
-            read_toml::<Index>(&register)
+            read_register(&register)
                 .is_ok_and(|index| index.certificates.is_empty() && index.revocations.is_empty())
         };
         if register.exists() && !nothing_in_it() {
@@ -636,7 +640,7 @@ impl Store {
         }
         let meta: Meta = read_toml(&dir.join(META_FILE))?;
         check_format(&dir, meta.version)?;
-        let index: Index = read_toml(&dir.join(INDEX_FILE))?;
+        let index = read_register(&dir.join(INDEX_FILE))?;
         check_register(&meta, &index)?;
         let store = Self { dir, meta, index };
         store.check_cas()?;
@@ -1753,7 +1757,7 @@ impl Store {
         // Another program may have moved the workspace on since it was
         // opened here.
         check_format(&self.dir, meta.version)?;
-        let index: Index = read_toml(&self.dir.join(INDEX_FILE))?;
+        let index = read_register(&self.dir.join(INDEX_FILE))?;
         // Or written something into the register that leads elsewhere:
         // what was true when the workspace was opened is made sure of
         // again before anything is done by it.
@@ -2512,9 +2516,29 @@ fn read_text(path: &Path) -> Result<String, Error> {
 }
 
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Error> {
-    let text = read_text(path)?;
-    toml::from_str(&text)
+    parse_toml(path, &read_text(path)?)
+}
+
+fn parse_toml<T: for<'de> Deserialize<'de>>(path: &Path, text: &str) -> Result<T, Error> {
+    toml::from_str(text)
         .map_err(|e| Error::Store(format!("could not read {}: {e}", path.display())))
+}
+
+/// Reads the register. One that names no certificates says so, and an
+/// empty file is not such a register: it is what a tool that synchronises
+/// the folder, or a disk that failed, may leave of one. Taken for a
+/// register with nothing in it, its revoked certificates would be missing
+/// from the next revocation lists, and devices would take them again.
+fn read_register(path: &Path) -> Result<Index, Error> {
+    let text = read_text(path)?;
+    if text.trim().is_empty() {
+        return Err(Error::Store(format!(
+            "the register {} is empty. Something other than yca changed this folder; restore it \
+             from a backup",
+            path.display()
+        )));
+    }
+    parse_toml(path, &text)
 }
 
 /// A private key from its PEM file, read in buffers that are wiped when

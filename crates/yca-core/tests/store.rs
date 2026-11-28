@@ -3110,6 +3110,58 @@ fn a_register_that_lost_its_list_of_cas_is_not_written_over() {
 }
 
 #[test]
+fn an_emptied_register_is_not_taken_for_one_with_nothing_in_it() {
+    // A register that names no certificates says so. An empty file, as a
+    // tool that synchronises the folder or a disk that failed may leave
+    // one, is not that: taken for an empty register, the revocations in
+    // it would be gone from the next lists.
+    let mut pki = pki();
+    let at = now();
+    let serial = issue_into(&mut pki, "nas.home.example", None);
+    pki.store.revoke(&serial, at).unwrap();
+    let dir = pki.store.dir().to_owned();
+    let register = dir.join("index.toml");
+
+    // A workspace with nothing in its register yet opens as ever.
+    let fresh = tempfile::tempdir().unwrap();
+    let nothing_yet = Store::create(
+        fresh.path().join("pki"),
+        pki.root.certificate_der(),
+        ROOT_KEY,
+    )
+    .unwrap();
+    assert!(Store::open(nothing_yet.dir()).unwrap().records().is_empty());
+
+    for emptied in ["", "\n", "  \n\n"] {
+        fs::write(&register, emptied).unwrap();
+        let refused = Store::open(&dir);
+        assert!(
+            matches!(&refused, Err(Error::Store(why)) if why.contains("is empty")),
+            "{emptied:?}: {refused:?}"
+        );
+    }
+
+    // Emptied while the workspace is open in a program, it is not taken
+    // for an empty register by the next change either, which would write
+    // a register with that change alone.
+    fs::write(&register, "").unwrap();
+    let request = LeafRequest::tls_server(["printer.home.example"]).unwrap();
+    let issued = pki.issuing.issue(&request, &key(), at).unwrap();
+    let refused = pki
+        .store
+        .record(&issued, &request, CaRole::Issuing, None, at);
+    assert!(
+        matches!(&refused, Err(Error::Store(why)) if why.contains("is empty")),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&register).unwrap(), b"");
+
+    // Without its list of CAs as well, no workspace is started over it.
+    fs::remove_file(dir.join("ca.toml")).unwrap();
+    assert!(matches!(Store::can_start_in(&dir), Err(Error::Store(_))));
+}
+
+#[test]
 fn a_list_of_a_ca_that_was_replaced_meanwhile_is_not_kept_as_the_new_ones() {
     let mut pki = pki();
     let at = now();

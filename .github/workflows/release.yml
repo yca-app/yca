@@ -9,14 +9,19 @@ name: Release
 # and builds main and nothing else. Nothing becomes public here: a person
 # tries what was built, and then publishes the draft.
 #
-# The work is done on two machines. The first builds the programs from the
-# source, which runs code from everything the app is made of, and is given
-# no secret. The second is given the secrets: the Developer ID certificate
-# the app is signed with, the key that asks Apple to notarise it, and the
-# key that updates are signed with. It builds nothing and starts none of
-# the programs the first one built: it takes them as files, puts the app
-# together, signs it and packs it. A package the app depends on can
-# therefore not read a secret while a release is built.
+# The work is done on three machines. The first builds the programs from
+# the source, which runs code from everything the app is made of, and is
+# given no secret. The second is given the secrets: the Developer ID
+# certificate the app is signed with, the key that asks Apple to notarise
+# it, and the key that updates are signed with. It builds nothing and
+# starts none of the programs the first one built: it takes them as files,
+# puts the app together, signs it and packs it. A package the app depends
+# on can therefore not read a secret while a release is built.
+#
+# The third machine drafts the release. It is given no secret, and it is
+# the only one that may write to the repository: the second can read it
+# and nothing more. The machine that can sign a release can therefore not
+# publish one, and the one that could publish it has nothing to sign with.
 #
 # This is the one workflow that is given secrets. They are kept in the
 # environment "release", which GitHub hands to runs from main only, and
@@ -113,15 +118,16 @@ jobs:
           overwrite: true
 
   finish:
-    name: Sign, notarise and draft
+    name: Sign and notarise
     needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 60
     environment: release
     permissions:
-      # To read the commit, and to draft the release and attach its files.
-      contents: write
+      # To read the commit, and nothing more: the job that holds the secrets
+      # can write nothing to the repository, and so can publish nothing.
+      contents: read
     steps:
       # The same commit the first job built: a run has one.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -240,11 +246,14 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: true
         run: scripts/release.sh --finish
 
-      - name: Keep the files of a rehearsal
-        if: inputs.rehearsal
+      # The files of the release and its text, kept with the run for a day.
+      # The third job drafts the release from them and then deletes them
+      # from the run. A rehearsal has no third job, and its files stay for
+      # that day.
+      - name: Hand over what was signed
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rehearsal
+          name: signed
           path: |
             target/release-files
             target/release-parts/release-notes.md
@@ -252,15 +261,61 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Leave no key behind
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/certificate.p12"
+
+  draft:
+    name: Draft the release
+    needs: finish
+    # A rehearsal ends with the second job.
+    if: github.ref == 'refs/heads/main' && !inputs.rehearsal
+    # Nothing here needs a Mac, and a job sometimes waits a while for one.
+    # The signed files lie with the run until this job has run, so it is
+    # given a kind of machine that starts sooner.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      # To read the commit, and to draft the release and attach its files.
+      contents: write
+      # To delete the signed files from the run.
+      actions: write
+    steps:
+      # The same commit once more, only to read the version from it.
+      # Nothing from it is run on this machine.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The files of the release and its text, put where the second job
+      # had them, so that they are named here as the script names them.
+      # GitHub sometimes does not find an artifact in the first moments
+      # after it was uploaded. This job then fails here with nothing
+      # changed, and can be run again by itself.
+      - name: What was signed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: target
+
       - name: Draft the release
-        if: ${{ !inputs.rehearsal }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          version=$(node -p 'require("./app/package.json").version')
+          version=$(jq -r .version app/package.json)
+          release=$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null) || release=
+          # The first job refuses a version that is out. This job can be
+          # run again by itself, though, after its draft was published,
+          # and then it makes no second one.
+          if [ "$release" = "false" ]; then
+            echo "::error::Release v$version is published already. A fix gets the next version."
+            exit 1
+          fi
           # A draft that an earlier run left is replaced by this one.
-          if [ "$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+          if [ "$release" = "true" ]; then
             gh release delete "v$version" --yes
           fi
           # No tag is made yet. Publishing the draft makes one on this
@@ -270,8 +325,31 @@ jobs:
             --notes-file target/release-parts/release-notes.md \
             target/release-files/*
 
-      - name: Leave no key behind
-        if: always()
+      # The draft has the files now, and only maintainers see a draft. While
+      # they are with the run, anybody who is signed in to GitHub can
+      # download them, before a person has tried them. If the draft was not
+      # made, this is not reached: the files stay with the run for a day,
+      # and within it this job can be run again by itself.
+      - name: Take the signed files out of the run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/certificate.p12"
+          delete_signed() {
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --jq '.artifacts[] | select(.name == "signed") | .id') || return 1
+            [ -n "$ids" ] || return 1
+            for id in $ids; do
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || return 1
+            done
+          }
+          # More than once: an artifact is sometimes missing from the list
+          # of its run for a moment, although it is there.
+          for wait in 0 5 10 20; do
+            sleep "$wait"
+            if delete_signed; then
+              echo "The signed files are no longer with the run."
+              exit 0
+            fi
+          done
+          echo "::error::The draft is made, but the signed files could not be deleted from this run. If the artifact 'signed' is still on the page of the run, delete it there. GitHub keeps it for one day."
+          exit 1

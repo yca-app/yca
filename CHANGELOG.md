@@ -4,6 +4,10 @@ What changed in each release, written for the people who use the app. The format
 
 ## 1.0.3 (not yet released)
 
+### Changed
+
+- **The machine that signs a release can no longer publish one.** Until now it also drafted the release, and for that it was allowed to write to the repository. A third machine, which is given no secret, now drafts the release, and the one that holds the signing keys can only read the repository. Nothing that runs on the signing machine can publish a release, or change one that was published.
+
 ### Fixed
 
 - **`yca --json list --group` lists that group and nothing else.** With `--json`, the list named every certificate in the workspace, whichever group was asked for. A script that handed the answer on to `yca revoke` would have revoked all of them. The document now holds the certificates of that group, and none for a group that no certificate is in.

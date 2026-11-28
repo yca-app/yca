@@ -218,8 +218,8 @@ enum Command {
     /// to change a host name. The private key stays on the device; only
     /// the new certificate has to be installed. Its folder gets the files
     /// in the form of the old one, key included; a key inside a .p12 file
-    /// takes that file's password (or YCA_P12_OPENS), and the new file opens
-    /// with the same one.
+    /// takes that file's password, and the new file opens with the same
+    /// one.
     Reissue {
         /// The workspace folder.
         #[arg(long)]
@@ -2687,12 +2687,22 @@ fn repackage(dir: &Path, serial: &str, files: Files, p12: P12) -> Result<()> {
     Ok(())
 }
 
+/// A password that the tests hand over in the environment, as they have
+/// no terminal to type it on. Only in a build for testing: one that is
+/// shipped, built for release, takes no password from a program.
+fn from_tests(variable: &str) -> Option<Zeroizing<String>> {
+    if cfg!(debug_assertions) {
+        std::env::var(variable).ok().map(Zeroizing::new)
+    } else {
+        None
+    }
+}
+
 /// The password of the .p12 file a certificate is in now, to get its
-/// private key out. From the environment where there is no terminal to
-/// ask on.
+/// private key out, typed on the terminal.
 fn p12_opens() -> Result<Zeroizing<String>> {
-    if let Ok(password) = std::env::var("YCA_P12_OPENS") {
-        return Ok(Zeroizing::new(password));
+    if let Some(password) = from_tests("YCA_P12_OPENS") {
+        return Ok(password);
     }
     Ok(Zeroizing::new(
         rpassword::prompt_password("Password of the .p12 file it is in now: ")
@@ -2700,14 +2710,14 @@ fn p12_opens() -> Result<Zeroizing<String>> {
     ))
 }
 
-/// The password of a client bundle's .p12 file: typed twice on the
-/// terminal, or taken from YCA_P12_PASSWORD for scripts and tests.
+/// The password of a client bundle's .p12 file, typed twice on the
+/// terminal.
 fn p12_password() -> Result<Zeroizing<String>> {
-    if let Ok(password) = std::env::var("YCA_P12_PASSWORD") {
+    if let Some(password) = from_tests("YCA_P12_PASSWORD") {
         if password.is_empty() {
             bail!("the .p12 password must not be empty");
         }
-        return Ok(Zeroizing::new(password));
+        return Ok(password);
     }
     let prompt = |text: &str| -> Result<Zeroizing<String>> {
         Ok(Zeroizing::new(rpassword::prompt_password(text).context(

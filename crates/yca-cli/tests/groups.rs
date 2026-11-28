@@ -24,6 +24,34 @@ fn yca(arguments: &[&str]) -> (bool, String) {
     (output.status.success(), printed)
 }
 
+/// Runs `yca --json` and gives back the one document it answers with.
+fn yca_json(arguments: &[&str]) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_yca"))
+        .arg("--json")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// The first name of every certificate a document lists, in order of
+/// the alphabet.
+fn names(document: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = document["certificates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|certificate| certificate["names"][0].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// A workspace with three certificates, one of them in a group already.
 /// Gives back their serial numbers.
 fn workspace(dir: &Path) -> Vec<String> {
@@ -145,4 +173,37 @@ fn a_mistyped_serial_number_moves_nothing() {
     ]);
     assert!(!ok, "{said}");
     assert!(said.contains("--none"), "{said}");
+}
+
+#[test]
+fn a_list_for_a_script_keeps_to_the_group_that_was_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    workspace(&path);
+    let store = path.to_str().unwrap();
+
+    // Everything, as long as no group is named.
+    let all = yca_json(&["list", "--store", store]);
+    assert_eq!(
+        names(&all),
+        [
+            "nas.acme.example",
+            "printer.home.example",
+            "switch.acme.example"
+        ]
+    );
+
+    // One group alone, in whatever case it was typed. What a script hands
+    // on to `revoke` or `delete` must not be the whole workspace.
+    let acme = yca_json(&["list", "--store", store, "--group", "ACME LTD"]);
+    assert_eq!(names(&acme), ["nas.acme.example"]);
+    // The CAs of the workspace are in the document as before.
+    assert_eq!(acme["root"]["yubikey"], 1001);
+    assert_eq!(acme["issuing"]["yubikey"], 1002);
+
+    // A group that no certificate is in lists nothing, not everything.
+    let nobody = yca_json(&["list", "--store", store, "--group", "nobody"]);
+    assert!(names(&nobody).is_empty(), "{nobody}");
+    let blank = yca_json(&["list", "--store", store, "--group", " "]);
+    assert!(names(&blank).is_empty(), "{blank}");
 }

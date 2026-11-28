@@ -2,6 +2,12 @@
 
 What changed in each release, written for the people who use the app. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.0.3 (not yet released)
+
+### Fixed
+
+- **`yca --json list --group` lists that group and nothing else.** With `--json`, the list named every certificate in the workspace, whichever group was asked for. A script that handed the answer on to `yca revoke` would have revoked all of them. The document now holds the certificates of that group, and none for a group that no certificate is in.
+
 ## 1.0.2 (2026-11-28)
 
 The app is the same as in 1.0.1. This release exists so that the update from 1.0.1, the first version that updates itself, can be tried on a real release.

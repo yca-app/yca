@@ -1173,7 +1173,27 @@ fn say_what_its_key_lacks(ca: &device::StoredCa) {
 
 fn list(dir: &Path, group: Option<&str>) -> Result<()> {
     let store = Store::open(dir)?;
-    answer_with_workspace(&store)?;
+    // One group alone, if one was asked for, in whatever case it was typed.
+    // A group that no certificate is in holds nothing, and that is what is
+    // listed of it. This is settled before anything is answered: the JSON
+    // document names the certificates the table names, and no others. A
+    // script that hands them on to `revoke` or `delete` would otherwise
+    // reach the whole workspace.
+    let only: Option<Option<String>> = match group {
+        Some(name) => Some(
+            store
+                .group_name(name)?
+                .filter(|name| store.groups().contains(name)),
+        ),
+        None => None,
+    };
+    let mut workspace = view::workspace(&store)?;
+    if let Some(only) = &only {
+        workspace
+            .certificates
+            .retain(|certificate| only.is_some() && certificate.group == *only);
+    }
+    answer(serde_json::to_value(workspace)?);
     for role in [CaRole::Root, CaRole::Issuing] {
         if let Some(ca) = store.ca(role) {
             say!(
@@ -1201,16 +1221,12 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    // One group alone, if one was asked for, in whatever case it was typed.
-    let only = match group {
-        Some(name) => match store.group_name(name)? {
-            Some(name) if store.groups().contains(&name) => Some(name),
-            _ => {
-                say!("No certificates in a group called \"{}\".", name.trim());
-                return Ok(());
-            }
-        },
-        None => None,
+    let only = match (only, group) {
+        (Some(None), Some(name)) => {
+            say!("No certificates in a group called \"{}\".", name.trim());
+            return Ok(());
+        }
+        (only, _) => only.flatten(),
     };
     let groups = store.groups();
     // The column is only there for a workspace that has groups.

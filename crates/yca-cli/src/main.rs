@@ -2431,28 +2431,49 @@ const FILES_OF_A_CERTIFICATE: [&str; 5] = [
 ];
 
 /// Makes the directory that takes the files of a certificate where there
-/// is no workspace, and refuses one that holds such files already.
+/// is no workspace, and refuses one that holds such files already, or
+/// that cannot be written to.
 ///
 /// The files have the same names for every certificate. Written into a
 /// directory that holds an earlier one, they would take the place of its
 /// private key, of which there is no other copy, and what is left of
 /// another form would lie beside them as if it belonged. A workspace
 /// gives every certificate a folder of its own; here the person does, and
-/// is told so before the YubiKey signs, not after.
+/// is told so before the YubiKey signs, not after. A directory that takes
+/// no files would cost the certificate after it was signed, and a new
+/// key that is only in memory with it.
 fn free_for_a_certificate(out: &Path) -> Result<()> {
     fs::create_dir_all(out).with_context(|| format!("could not create {}", out.display()))?;
     for name in FILES_OF_A_CERTIFICATE {
         // Whatever goes by the name: a link that leads nowhere is in the
-        // way as well, and would be followed by a write.
-        if fs::symlink_metadata(out.join(name)).is_ok() {
-            bail!(
+        // way as well, and would be followed by a write. What cannot be
+        // looked at cannot be told to be free.
+        match fs::symlink_metadata(out.join(name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("could not look into {}", out.display()));
+            }
+            Ok(_) => bail!(
                 "{} already holds {name}, a file of an earlier certificate, and yca writes \
                  over none of them. Move the old files away, or name another directory with --out",
                 out.display()
-            );
+            ),
         }
     }
-    Ok(())
+    // Whether files can be made there is found out by making one.
+    let probe = out.join(format!(".yca-{}.probe", std::process::id()));
+    let _ = fs::remove_file(&probe);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .and_then(|_| fs::remove_file(&probe))
+        .with_context(|| {
+            format!(
+                "{} cannot be written to, so nothing is signed",
+                out.display()
+            )
+        })
 }
 
 /// The files of a new certificate with its key, in the form asked for.

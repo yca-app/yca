@@ -171,3 +171,49 @@ fn a_directory_that_is_taken_is_refused_before_a_yubikey_is_asked() {
         "an earlier key"
     );
 }
+
+#[test]
+fn a_directory_that_takes_no_files_is_refused_before_anything_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+    // Whoever may write anywhere, as root may, has no such directory.
+    if fs::write(out.join("anything"), "").is_ok() {
+        return;
+    }
+
+    // `yca issue` is refused before the YubiKey is asked: the certificate
+    // and its new key would be lost after the signature.
+    let (ok, said) = yca_in(
+        dir.path(),
+        &[
+            "issue",
+            "--profile",
+            "tls-server",
+            "--name",
+            "nas.example",
+            "--device",
+            "1",
+        ],
+    );
+    assert!(!ok, "{said}");
+    assert!(said.contains("cannot be written to"), "{said}");
+    let (ok, said) = demo(dir.path(), &[]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("cannot be written to"), "{said}");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let (ok, said) = demo(dir.path(), &[]);
+    assert!(ok, "{said}");
+    // Nothing is left of finding out.
+    let mut left: Vec<String> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["fullchain.crt", "private-key.key"]);
+}

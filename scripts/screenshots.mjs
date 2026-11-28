@@ -13,7 +13,7 @@
 // them all.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,6 @@ const only = process.argv.slice(2);
 const chromePath =
   process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const app = "http://localhost:1420";
-const port = 9333;
 
 // The window at the size the app opens with, and the room around it for
 // the shadow.
@@ -35,12 +34,17 @@ const margin = 56;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 mkdirSync(out, { recursive: true });
+// The browser gets a profile of its own, new for this run, and listens for
+// DevTools on a port it chooses among the free ones. It writes that port
+// into the profile, and this script talks to that port alone: another
+// Chrome that listens for DevTools, the person's own among them, is never
+// reached.
 const profile = mkdtempSync(join(tmpdir(), "yca-screenshots-"));
 const chrome = spawn(
   chromePath,
   [
     "--headless=new",
-    `--remote-debugging-port=${port}`,
+    "--remote-debugging-port=0",
     `--user-data-dir=${profile}`,
     "--hide-scrollbars",
     "--force-color-profile=srgb",
@@ -51,10 +55,13 @@ const chrome = spawn(
   { stdio: "ignore" },
 );
 
+let port;
 let target;
 for (let tries = 0; tries < 50 && !target; tries++) {
   await pause(200);
   try {
+    [port] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n");
+    if (!/^\d+$/.test(port)) continue;
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     target = targets.find((each) => each.type === "page");
   } catch {

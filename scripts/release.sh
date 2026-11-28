@@ -106,6 +106,9 @@ parts="$root/target/release-parts"
 out="$root/target/$target/release/bundle"
 files="$root/target/release-files"
 
+# The name of the app, which the bundler gives to what it makes of it.
+product=$(node -p 'require("./app/src-tauri/tauri.conf.json").productName')
+
 # The bundler is the Tauri CLI. The second step starts it as it is, and
 # not through npm: npm puts the commands of every package that is
 # installed in front of the system's own, and `codesign` would be one of
@@ -259,6 +262,53 @@ only_for_apple_silicon() {
     done
 }
 
+# One line that stands for an app and everything in it: every folder, file
+# and link in it by its path, every file by its SHA-256 and by whether it
+# can be run, and every link by where it points. Two copies of an app give
+# the same line only if they hold the same.
+app_sum() {
+    # shellcheck disable=SC2016
+    node -e '
+        const { createHash } = require("crypto");
+        const { lstatSync, readdirSync, readFileSync, readlinkSync } = require("fs");
+        const { join } = require("path");
+        const [top] = process.argv.slice(1);
+        const lines = [];
+        const walk = (at) => {
+            for (const name of readdirSync(join(top, at)).sort()) {
+                const path = join(at, name);
+                const stat = lstatSync(join(top, path));
+                if (stat.isSymbolicLink()) {
+                    lines.push(`link ${path} ${readlinkSync(join(top, path))}`);
+                } else if (stat.isDirectory()) {
+                    lines.push(`folder ${path}`);
+                    walk(path);
+                } else if (stat.isFile()) {
+                    const sum = createHash("sha256").update(readFileSync(join(top, path))).digest("hex");
+                    lines.push(`file ${path} ${stat.mode & 0o111 ? "runs" : "-"} ${sum}`);
+                } else {
+                    lines.push(`other ${path}`);
+                }
+            }
+        };
+        walk("");
+        console.log(createHash("sha256").update(lines.join("\n")).digest("hex"));' "$1"
+}
+
+# The same for the app of that name inside a disk image. The image is
+# attached read only, where the Finder does not show it, and detached
+# again; if something still reads from it, such as Spotlight, it is
+# detached all the same.
+app_sum_in_image() {
+    mounted=$(mktemp -d)
+    hdiutil attach "$1" -readonly -nobrowse -noautoopen -mountpoint "$mounted" >/dev/null ||
+        fail "$1 could not be attached to look at the app in it"
+    inside=$(app_sum "$mounted/$2") || inside="none"
+    hdiutil detach "$mounted" -quiet || hdiutil detach "$mounted" -quiet -force
+    rmdir "$mounted"
+    echo "$inside"
+}
+
 # The second step: the app, put together from what the first step left,
 # and for a release signed, notarised and packed.
 finish() {
@@ -299,8 +349,12 @@ finish() {
             --target "$target" --bundles "$bundles" --config "$extra" --no-sign)
     fi
 
-    app=$(find "$out/macos" -maxdepth 1 -name "*.app" | head -1)
-    [ -d "$app" ] || fail "no app in $out/macos"
+    # What the bundler made, by the names it gives it, and nothing that may
+    # lie beside it: the app and the archive of it are named after the
+    # product, and the disk image after the product, the version and Apple
+    # silicon, which the bundler calls aarch64.
+    app="$out/macos/$product.app"
+    [ -d "$app" ] || fail "no app at $app"
 
     # What is inside is what was meant to be.
     [ -x "$app/Contents/MacOS/yca" ] || fail "the app carries no yca command"
@@ -321,8 +375,8 @@ finish() {
     xcrun stapler validate "$app"
     spctl --assess --type execute "$app"
 
-    image=$(find "$out/dmg" -maxdepth 1 -name "*.dmg" | head -1)
-    [ -f "$image" ] || fail "no disk image in $out/dmg"
+    image="$out/dmg/${product}_${version}_aarch64.dmg"
+    [ -f "$image" ] || fail "no disk image at $image"
     codesign --verify "$image" || codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$image"
     if ! xcrun stapler validate "$image" >/dev/null 2>&1; then
         # The bundler notarised the app; the image around it is a download
@@ -332,6 +386,33 @@ finish() {
         xcrun stapler staple "$image"
     fi
     spctl --assess --type open --context context:primary-signature "$image"
+
+    # What an installed app takes to update itself: the app in an archive,
+    # and the signature of that archive. The app in it has to be the
+    # finished one, signed and with Apple's ticket attached: one that
+    # arrives this way is put in place without Gatekeeper ever being asked
+    # about it. An installed app takes everything in the archive into
+    # itself, so the archive holds the app and nothing else.
+    archive="$app.tar.gz"
+    [ -f "$archive" ] && [ -f "$archive.sig" ] ||
+        fail "no update archive with its signature at $archive"
+    unpacked=$(mktemp -d)
+    tar -xzf "$archive" -C "$unpacked"
+    [ "$(ls -A "$unpacked")" = "$product.app" ] ||
+        fail "the update archive holds more than the app"
+    codesign --verify --deep --strict "$unpacked/$product.app"
+    xcrun stapler validate "$unpacked/$product.app"
+
+    # The disk image and the archive carry the very app that was checked
+    # above, file for file, and not one from an earlier run or one that
+    # changed on the way.
+    checked=$(app_sum "$app")
+    [ "$(app_sum "$unpacked/$product.app")" = "$checked" ] ||
+        fail "the app in the update archive is not the app that was checked"
+    rm -rf "$unpacked"
+    in_image=$(app_sum_in_image "$image" "$product.app")
+    [ "$in_image" = "$checked" ] ||
+        fail "the app in the disk image is not the app that was checked"
 
     # What goes on GitHub, under the names it has there. A name with a
     # space in it comes back from GitHub with a dot instead, and the
@@ -343,20 +424,6 @@ finish() {
     (cd "$files" && shasum -a 256 "$name.dmg" >"$name.dmg.sha256")
     cp "$parts/THIRD-PARTY-NOTICES.txt" "$files/"
     sum=$(cut -d " " -f 1 "$files/$name.dmg.sha256")
-
-    # What an installed app takes to update itself: the app in an archive,
-    # and the signature of that archive. The app in it has to be the
-    # finished one, signed and with Apple's ticket attached: one that
-    # arrives this way is put in place without Gatekeeper ever being asked
-    # about it.
-    archive=$(find "$out/macos" -maxdepth 1 -name "*.app.tar.gz" | head -1)
-    [ -f "$archive" ] && [ -f "$archive.sig" ] ||
-        fail "no update archive with its signature in $out/macos"
-    unpacked=$(mktemp -d)
-    tar -xzf "$archive" -C "$unpacked"
-    codesign --verify --deep --strict "$unpacked/$(basename "$app")"
-    xcrun stapler validate "$unpacked/$(basename "$app")"
-    rm -rf "$unpacked"
     cp "$archive" "$files/$name.app.tar.gz"
     cp "$archive.sig" "$files/$name.app.tar.gz.sig"
 

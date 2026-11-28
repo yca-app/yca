@@ -41,6 +41,8 @@ export function TrustDialog({ open, onOpenChange, pki }: Props) {
     if (!open) return;
     let wanted = true;
     setError(null);
+    // Not the file of the workspace the dialog was open for last time.
+    setFile(null);
     api.rootForDevices(pki.path).then(
       (path) => wanted && setFile(path),
       (reason) => wanted && setError(String(reason)),

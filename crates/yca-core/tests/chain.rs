@@ -609,6 +609,49 @@ fn a_validity_longer_than_the_calendar_limits_nothing() {
 }
 
 #[test]
+fn a_name_with_a_character_that_cannot_be_seen_is_refused() {
+    // Each reads as an ordinary name, and is not one: a zero-width space,
+    // a mark that turns the text after it the other way, a soft hyphen, a
+    // variation selector, an invisible tag, a line break, a terminal's
+    // escape sequence.
+    for name in [
+        "nas\u{200b}.example",
+        "admin\u{202e}elpmaxe.nas",
+        "na\u{ad}s.example",
+        "nas.example\u{fe0f}",
+        "nas.example\u{e0041}",
+        // At the end, a line break is white space and trimmed like a space.
+        "nas\u{2028}.example",
+        "nas.example\u{1b}[2K",
+    ] {
+        for request in [
+            LeafRequest::tls_server([name]),
+            LeafRequest::tls_server(["fine.example", name]),
+            LeafRequest::tls_client(name),
+            LeafRequest::ipsec_client(name),
+        ] {
+            let said = match request {
+                Err(Error::InvalidRequest(said)) => said,
+                other => panic!("{name:?} was taken: {other:?}"),
+            };
+            // The message shows what is there, where it cannot be seen.
+            assert!(said.contains("cannot be seen"), "{said}");
+            assert!(said.contains("\\u{"), "{said}");
+            assert!(!said.chars().any(yca_core::is_hidden), "{said:?}");
+        }
+    }
+    // Letters of any script are seen, and stay a client's name.
+    assert_eq!(
+        LeafRequest::tls_client("Jiří Novák").unwrap().names(),
+        ["Jiří Novák"]
+    );
+    assert_eq!(
+        yca_core::with_hidden_shown("a\u{200b}b\u{202e}c"),
+        "a\\u{200b}b\\u{202e}c"
+    );
+}
+
+#[test]
 fn an_expired_ca_issues_nothing() {
     let at = now();
     let (root, issuing) = two_tier(ec_key, at);

@@ -6515,6 +6515,7 @@ dependencies = [
  "anyhow",
  "clap",
  "pem",
+ "rcgen",
  "rpassword",
  "serde_json",
  "tempfile",

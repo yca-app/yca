@@ -35,6 +35,17 @@ static JSON: AtomicBool = AtomicBool::new(false);
 /// What a command has to say for itself in JSON, set as it gets there.
 static RESULT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
+/// Names as they are printed on a terminal: what cannot be seen, or what
+/// would move the terminal's cursor, written out by its number. Names in a
+/// workspace come from its register, which other programs can write to.
+fn shown_names(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| yca_core::with_hidden_shown(name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Says something to the person at the terminal.
 macro_rules! say {
     ($($arg:tt)*) => {
@@ -1294,7 +1305,7 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
                 (Some(group), _) => group.as_str(),
                 (None, _) => "-",
             },
-            record.names.join(", "),
+            shown_names(&record.names),
             match &record.replaces {
                 Some(old) => format!("  (replaces {})", short(old)),
                 None => String::new(),
@@ -1326,8 +1337,8 @@ fn reissue(
     say!(
         "Reissuing {} ({}) for the same key as: {}",
         short(&old.serial),
-        old.names.join(", "),
-        names.join(", ")
+        shown_names(&old.names),
+        shown_names(&names)
     );
 
     // The key, out of the password-protected file if it is in one, before
@@ -1406,7 +1417,7 @@ fn group(dir: &Path, serials: &[String], name: Option<&str>) -> Result<()> {
         say!(
             "{}  {}  ->  {}",
             short(&record.serial),
-            record.names.join(", "),
+            shown_names(&record.names),
             match &record.group {
                 Some(group) => format!("group \"{group}\""),
                 None => "no group".to_owned(),
@@ -1480,7 +1491,7 @@ fn revoke(dir: &Path, serial: &str) -> Result<()> {
     say!(
         "Marked {} ({}) as revoked.",
         short(&record.serial),
-        record.names.join(", ")
+        shown_names(&record.names)
     );
     say!(
         "Devices only learn of it from a revocation list: run `yca crl{}` and install the \
@@ -1504,7 +1515,7 @@ fn delete(dir: &Path, serial: &str) -> Result<()> {
     say!(
         "Certificate {} ({}) goes off the list, and its files out of the workspace{}.",
         short(&wanted.serial),
-        wanted.names.join(", "),
+        shown_names(&wanted.names),
         match store.has_key(&wanted) {
             true => ", its private key among them",
             false => "",
@@ -1526,7 +1537,7 @@ fn delete(dir: &Path, serial: &str) -> Result<()> {
     say!(
         "Deleted {} ({}) from the list, with its files in the workspace.",
         short(&record.serial),
-        record.names.join(", ")
+        shown_names(&record.names)
     );
     if deleted.revocation_kept {
         say!(
@@ -1619,8 +1630,11 @@ fn sign_csr(
     if names.is_empty() {
         bail!("the request names nothing; say what the certificate is for with --name");
     }
-    say!("Request for: {}", names.join(", "));
+    // The names come from a file a device made. They are checked before
+    // they are printed: one with characters that redraw the terminal's
+    // line would show other names than the ones that are signed.
     let mut request = profile.request(&names)?;
+    say!("Request for: {}", shown_names(&names));
     if let Some(days) = days {
         request = request.valid_for(Duration::days(days.into()))?;
     }
@@ -2552,7 +2566,7 @@ fn repackage(dir: &Path, serial: &str, files: Files, p12: P12) -> Result<()> {
         .map(|file| file.name.len())
         .max()
         .unwrap_or(0);
-    say!("Certificate for {}", record.names.join(", "));
+    say!("Certificate for {}", shown_names(&record.names));
     say!();
     say!("{} now holds:", repacked.folder.display());
     for file in &repacked.files {

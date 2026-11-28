@@ -213,7 +213,9 @@ export const t = {
 
   // What a program asks for on the person's behalf
   agent: {
-    asks: (from: string) => `${from} asks for this.`,
+    // The name is the program's: kept apart from the sentence around it,
+    // so that right-to-left letters in it cannot turn the sentence.
+    asks: (from: string) => `\u2068${from}\u2069 asks for this.`,
     checkSign: "Check it before you sign: nothing is signed without your PIN and your touch.",
     // The same for a CA whose key another tool made without asking for a
     // touch: the PIN is then all that stands before the signature.

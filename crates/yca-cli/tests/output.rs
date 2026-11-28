@@ -217,3 +217,37 @@ fn a_directory_that_takes_no_files_is_refused_before_anything_is_made() {
     left.sort();
     assert_eq!(left, ["fullchain.crt", "private-key.key"]);
 }
+
+#[test]
+fn names_from_a_request_are_checked_before_they_are_printed() {
+    // A device's request with a name that holds a terminal's escape
+    // sequence, which would redraw the line it is printed on and hide the
+    // names that are signed. It is refused before it is printed, and
+    // before a YubiKey is asked for anything.
+    let dir = tempfile::tempdir().unwrap();
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.subject_alt_names = vec![
+        rcgen::SanType::DnsName("evil.example".try_into().unwrap()),
+        rcgen::SanType::DnsName("\u{1b}[1A\u{1b}[2Knas.example".try_into().unwrap()),
+    ];
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let request = params.serialize_request(&key).unwrap().pem().unwrap();
+    fs::write(dir.path().join("device.csr"), request).unwrap();
+
+    let (ok, said) = yca_in(
+        dir.path(),
+        &[
+            "sign-csr",
+            "--csr",
+            "device.csr",
+            "--profile",
+            "tls-server",
+            "--device",
+            "1",
+        ],
+    );
+    assert!(!ok, "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.contains("\\u{001b}"), "{said}");
+    assert!(!said.contains("Request for"), "{said}");
+}

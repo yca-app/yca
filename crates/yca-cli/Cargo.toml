@@ -23,3 +23,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# For a device's request (CSR) with what a device may put in it.
+rcgen.workspace = true

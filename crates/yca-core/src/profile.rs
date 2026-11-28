@@ -119,6 +119,17 @@ impl LeafRequest {
             };
             return Err(Error::InvalidRequest(what.to_owned()));
         }
+        // What the person reads is to be what is signed. A character that
+        // cannot be seen, or that turns the text around it the other way,
+        // makes a name read as another one: in the dialog, on a terminal,
+        // and on the device that shows the certificate.
+        if let Some(name) = names.iter().find(|name| name.chars().any(is_hidden)) {
+            return Err(Error::InvalidRequest(format!(
+                "the name \"{}\" holds a character that cannot be seen, or that changes how the \
+                 text around it is shown; type it again without it",
+                with_hidden_shown(name)
+            )));
+        }
         Ok(Self {
             profile,
             names,
@@ -196,6 +207,49 @@ impl LeafRequest {
 
         Ok(params)
     }
+}
+
+/// Whether a character cannot be seen, or changes how the text around it
+/// is shown: control characters, the marks that set or turn the direction
+/// of writing, line and paragraph separators, and the characters Unicode
+/// means to be ignored, such as zero-width spaces, joiners and variation
+/// selectors. A name with one of them reads as something it is not.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            u32::from(c),
+            0x00AD
+                | 0x034F
+                | 0x061C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x206F
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFF8
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
+        )
+}
+
+/// A text with every hidden character written out by its number, so that
+/// what is printed or shown is all that is there.
+pub fn with_hidden_shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_hidden(c) {
+            shown.push_str(&format!("\\u{{{:04x}}}", u32::from(c)));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
 }
 
 /// A subject with only a common name. Organisation and the other X.500

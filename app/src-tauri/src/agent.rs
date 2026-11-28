@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 use yca_core::agent::{self, Reply, Request};
+use yca_core::is_hidden;
 
 /// The event that carries a request to the window.
 const ASKED: &str = "yca://agent-request";
@@ -225,12 +226,24 @@ enum Line {
     None,
 }
 
-/// The name a program gave for itself, cut to what a dialog has room for.
+/// The name a program gave for itself, as a dialog shows it: without the
+/// characters that cannot be seen or that turn the text around them, which
+/// would make the dialog's own sentence read otherwise, on one line, and
+/// cut to what the dialog has room for.
 fn shown_name(name: &str) -> String {
-    if name.chars().count() <= LONGEST_NAME {
-        return name.to_owned();
+    let plain: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|&c| !is_hidden(c))
+        .collect();
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if plain.is_empty() {
+        return "A program".to_owned();
     }
-    let mut cut: String = name.chars().take(LONGEST_NAME).collect();
+    if plain.chars().count() <= LONGEST_NAME {
+        return plain;
+    }
+    let mut cut: String = plain.chars().take(LONGEST_NAME).collect();
     cut.push('…');
     cut
 }
@@ -607,6 +620,22 @@ mod tests {
         stand.wait_for(2);
         // None of them was shown, and the first is taken back.
         assert_eq!(stand.log(), ["show first", "gone first"]);
+    }
+
+    #[test]
+    fn the_name_a_program_gives_for_itself_hides_nothing_and_turns_nothing() {
+        // Marks that turn the text the other way, zero-width characters and
+        // line breaks are left out: the name stands in a sentence of the
+        // dialog, which it would otherwise read differently.
+        assert_eq!(shown_name("Claude\u{202e}edoC"), "ClaudeedoC");
+        assert_eq!(
+            shown_name("Clau\u{200b}de\u{2066} Code\u{2069}"),
+            "Claude Code"
+        );
+        assert_eq!(shown_name("Claude\nCode\t\u{1b}[2K"), "Claude Code [2K");
+        // A name that is nothing else is no name.
+        assert_eq!(shown_name("\u{200b}\u{202e} \n"), "A program");
+        assert_eq!(shown_name(""), "A program");
     }
 
     #[test]

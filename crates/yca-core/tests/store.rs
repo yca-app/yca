@@ -1632,6 +1632,57 @@ fn a_key_in_clear_beside_the_one_file_is_never_called_p12() {
 }
 
 #[test]
+fn a_key_in_clear_beside_the_one_file_alone_is_not_called_p12_either() {
+    // Nothing yca does leaves this behind, but a person who moves files
+    // about can: the .p12 file and the key in clear, and no certificate.
+    let mut pki = pki();
+    let (serial, device_key) = issue_with_files(
+        &mut pki,
+        "nas.home.example",
+        CaRole::Issuing,
+        ExportForm::Fullchain,
+        true,
+    );
+    let folder = pki.store.dir().join("certificates/nas.home.example");
+    let record = pki.store.find(&serial).unwrap().clone();
+    let into_one = Repack {
+        password: Some("correct horse"),
+        ..repack(ExportForm::Pkcs12)
+    };
+    pki.store.repackage(&serial, into_one).unwrap();
+    fs::write(folder.join("private-key.key"), device_key.serialize_pem()).unwrap();
+    assert_eq!(
+        files_of(&pki, "nas.home.example"),
+        ["certificate.p12", "private-key.key"]
+    );
+
+    // The key lies open, so the folder is not "p12", and nobody is asked
+    // for a password that the key is then not taken out with.
+    assert_eq!(pki.store.form(&record), None);
+    assert!(pki.store.has_key(&record));
+
+    // Writing the files again finishes it, without the password of the
+    // file: into separate files, where the key stays in clear and the one
+    // file goes,
+    pki.store
+        .repackage(&serial, repack(ExportForm::Fullchain))
+        .unwrap();
+    assert_eq!(
+        files_of(&pki, "nas.home.example"),
+        ["fullchain.crt", "private-key.key"]
+    );
+    assert_eq!(pki.store.form(&record), Some(ExportForm::Fullchain));
+
+    // or into the one file, where the key in clear goes.
+    fs::remove_file(folder.join("fullchain.crt")).unwrap();
+    fs::write(folder.join("certificate.p12"), "what was there before").unwrap();
+    assert_eq!(pki.store.form(&record), None);
+    pki.store.repackage(&serial, into_one).unwrap();
+    assert_eq!(files_of(&pki, "nas.home.example"), ["certificate.p12"]);
+    assert_eq!(pki.store.form(&record), Some(ExportForm::Pkcs12));
+}
+
+#[test]
 fn what_an_unfinished_write_left_behind_goes_with_the_rest() {
     let mut pki = pki();
     let (serial, device_key) = issue_with_files(

@@ -1079,7 +1079,8 @@ impl Store {
     }
 
     /// The form a certificate's files are in, going by what its folder
-    /// holds. `None` if it holds none of them.
+    /// holds. `None` if it holds none of them, or holds what makes up no
+    /// form: writing the files again then puts that right.
     ///
     /// A certificate the root CA signed has no intermediate CA, so with
     /// or without a file for one comes to the same; that is called
@@ -1100,12 +1101,15 @@ impl Store {
             None
         };
         // A key in clear beside a `.p12` file means that going from one to
-        // the other was interrupted. The folder is then called by the form
-        // whose key lies open, never "p12": nobody is to believe a key is
-        // behind a password while it is not. Writing the files again
-        // finishes what was begun.
+        // the other was interrupted, or that somebody put files there by
+        // hand. The folder is then called by the form whose key lies
+        // open, never "p12": nobody is to believe a key is behind a
+        // password while it is not, and nobody is to be asked for a
+        // password that the key is then not taken out with. Where no
+        // certificate lies beside that key either, the folder is in no
+        // form at all. Writing the files again finishes what was begun.
         match (sealed, key_in_clear, apart) {
-            (true, false, _) | (true, true, None) => Some(ExportForm::Pkcs12),
+            (true, false, _) => Some(ExportForm::Pkcs12),
             (_, _, apart) => apart,
         }
     }

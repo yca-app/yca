@@ -7,6 +7,7 @@ What changed in each release, written for the people who use the app. The format
 ### Fixed
 
 - **`yca --json list --group` lists that group and nothing else.** With `--json`, the list named every certificate in the workspace, whichever group was asked for. A script that handed the answer on to `yca revoke` would have revoked all of them. The document now holds the certificates of that group, and none for a group that no certificate is in.
+- **A private key that lies open beside a `.p12` file is not taken for one inside it.** Where a certificate's folder held the `.p12` file, the key in a file of its own and no certificate, which happens only when files are moved by hand, the app and `yca` asked for the password of the `.p12` file and then never used it. They now see that the key lies open, and writing the files again leaves it in one place only.
 
 ## 1.0.2 (2026-11-28)
 

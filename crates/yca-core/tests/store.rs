@@ -74,6 +74,93 @@ fn a_new_folder_knows_its_cas() {
 }
 
 #[test]
+fn a_root_with_no_room_for_a_ca_below_it_keeps_its_workspace_to_itself() {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyUsagePurpose};
+
+    // A root and an issuing CA from another tool, which made the issuing
+    // CA although the root's certificate has no room for one (path length
+    // zero). Devices refuse what that issuing CA signs.
+    let at = now();
+    let ca = |name: &str, room: u8| {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(room));
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.not_before = at - Duration::minutes(5);
+        params.not_after = at + Duration::days(3650);
+        params
+    };
+    let root_key = key();
+    let root_der = ca("Foreign Root CA", 0)
+        .self_signed(&root_key)
+        .unwrap()
+        .der()
+        .to_vec();
+    let signer = Issuer::from_ca_cert_der(&root_der.clone().into(), &root_key).unwrap();
+    let issuing_der = ca("Foreign Issuing CA", 0)
+        .signed_by(&key(), &signer)
+        .unwrap()
+        .der()
+        .to_vec();
+
+    // The root is taken over, and signs certificates itself.
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(dir.path().join("pki"), &root_der, ROOT_KEY).unwrap();
+    assert_eq!(store.everyday_ca(), CaRole::Root);
+    // The window is told, so that it offers no issuing CA for this root.
+    assert!(
+        !yca_core::view::workspace(&store)
+            .unwrap()
+            .root
+            .allows_ca_below
+    );
+
+    // The issuing CA is not entered, though the root signed it.
+    let refused = store.set_issuing(&issuing_der, ISSUING_KEY);
+    assert!(
+        matches!(&refused, Err(Error::Store(why)) if why.contains("cannot have an issuing CA below it")),
+        "{refused:?}"
+    );
+    assert!(store.ca(CaRole::Issuing).is_none());
+    assert!(
+        Store::open(store.dir())
+            .unwrap()
+            .ca(CaRole::Issuing)
+            .is_none()
+    );
+
+    // A root that yca made has room for its issuing CA, and says so.
+    let own = pki();
+    let shown = yca_core::view::workspace(&own.store).unwrap();
+    assert!(shown.root.allows_ca_below);
+    assert!(!shown.issuing.unwrap().allows_ca_below);
+}
+
+#[test]
+fn a_certificate_that_cannot_sign_certificates_starts_no_workspace() {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyUsagePurpose};
+
+    // Marked as a CA, but its key usage leaves certificate signing out.
+    let at = now();
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+    params.key_usages = vec![KeyUsagePurpose::CrlSign];
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "CA In Name Only");
+    params.not_before = at - Duration::minutes(5);
+    params.not_after = at + Duration::days(3650);
+    let der = params.self_signed(&key()).unwrap().der().to_vec();
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        Store::create(dir.path().join("pki"), &der, ROOT_KEY),
+        Err(Error::NotCa)
+    ));
+    assert!(!dir.path().join("pki/ca.toml").exists());
+}
+
+#[test]
 fn a_folder_with_the_root_alone_signs_with_it() {
     // The whole authority on one YubiKey: no issuing CA, so the root is
     // what signs from day to day.

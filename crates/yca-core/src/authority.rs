@@ -43,11 +43,7 @@ impl<S: SigningKey> Authority<S> {
             return Err(Error::Parse("trailing data after certificate".to_owned()));
         }
 
-        let is_ca = cert
-            .basic_constraints()
-            .map_err(|e| Error::Parse(e.to_string()))?
-            .is_some_and(|ext| ext.value.ca);
-        if !is_ca {
+        if !signs_certificates(&cert)? {
             return Err(Error::NotCa);
         }
         if cert.public_key().raw != key.subject_public_key_info().as_slice() {
@@ -227,6 +223,16 @@ pub fn issuing_ca_fits(
     if now >= root.validity().not_after.to_datetime() {
         return Err(Error::CaExpired);
     }
+    if !signs_certificates(&root)? {
+        return Err(Error::NotCa);
+    }
+    // yca gives its roots room for one CA below them. A root from another
+    // tool may have none, and a CA made below it all the same would be
+    // signed, entered and reported as done, while every device refused
+    // what it signs.
+    if !allows_a_ca_below(&root)? {
+        return Err(Error::InvalidRequest(NO_CA_BELOW.to_owned()));
+    }
     // A certificate is found under its CA by that CA's name, and a CA
     // whose own name is the name of the one that signed it is taken for a
     // root, by devices and by yca alike. Under the name of its root, the
@@ -242,6 +248,45 @@ pub fn issuing_ca_fits(
         )));
     }
     Ok(())
+}
+
+/// What is said of a root whose certificate has no room for a CA below it.
+pub(crate) const NO_CA_BELOW: &str = "this root CA cannot have an issuing CA below it: its own \
+                                      certificate allows no CA under it (path length 0). It can \
+                                      still sign certificates itself";
+
+/// Whether a certificate is one a CA signs certificates with: marked as a
+/// CA's, and not kept from signing certificates by its key usage. One that
+/// lists what its key is for and leaves the signing of certificates out is
+/// refused by whoever checks a chain, whatever else it says of itself.
+pub(crate) fn signs_certificates(certificate: &X509Certificate<'_>) -> Result<bool, Error> {
+    let marked = certificate
+        .basic_constraints()
+        .map_err(|e| Error::Parse(e.to_string()))?
+        .is_some_and(|ext| ext.value.ca);
+    let kept_from_it = certificate
+        .key_usage()
+        .map_err(|e| Error::Parse(e.to_string()))?
+        .is_some_and(|ext| !ext.value.key_cert_sign());
+    Ok(marked && !kept_from_it)
+}
+
+/// Whether the certificate of a CA has room for a CA below it. A path
+/// length of zero says that it signs the certificates of devices and of
+/// nobody else; no path length at all sets no bound.
+pub(crate) fn allows_a_ca_below(certificate: &X509Certificate<'_>) -> Result<bool, Error> {
+    Ok(certificate
+        .basic_constraints()
+        .map_err(|e| Error::Parse(e.to_string()))?
+        .is_none_or(|ext| ext.value.path_len_constraint != Some(0)))
+}
+
+/// [`allows_a_ca_below`] for a certificate as it is kept: what a window
+/// asks before it offers to make an issuing CA under a root.
+pub fn ca_allows_a_ca_below(ca_certificate_der: &[u8]) -> Result<bool, Error> {
+    let (_, certificate) =
+        X509Certificate::from_der(ca_certificate_der).map_err(|e| Error::Parse(e.to_string()))?;
+    allows_a_ca_below(&certificate)
 }
 
 /// The name of a CA whose whole name is a common name, as yca makes them.

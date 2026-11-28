@@ -13,6 +13,7 @@ use yubikey::piv::{self, AlgorithmId, Key, ManagementSlotId, Origin, SlotAlgorit
 use yubikey::reader::Context;
 use yubikey::{PinPolicy, TouchPolicy, YubiKey};
 
+use crate::authority::signs_certificates;
 use crate::{Error, Turn};
 
 /// The PIV slot yca keeps a CA key in: 9c, "Digital Signature".
@@ -394,11 +395,9 @@ pub(crate) fn key_in_slot(yubikey: &mut YubiKey) -> KeyInSlot {
 fn stored_ca(certificate_der: Vec<u8>, yubikey: &mut YubiKey) -> Result<Option<StoredCa>, Error> {
     let (_, cert) = X509Certificate::from_der(&certificate_der)
         .map_err(|e| Error::Parse(format!("certificate in slot 9c: {e}")))?;
-    let is_ca = cert
-        .basic_constraints()
-        .map_err(|e| Error::Parse(e.to_string()))?
-        .is_some_and(|ext| ext.value.ca);
-    if !is_ca {
+    // Marked as a CA's, and not kept from signing certificates by its key
+    // usage: one that is, is a CA in name only, and nothing to sign with.
+    if !signs_certificates(&cert)? {
         return Ok(None);
     }
 

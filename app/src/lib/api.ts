@@ -91,6 +91,10 @@ export interface Ca {
    *  whether to trust it. Empty if they could not be worked out. */
   sha256: string;
   sha1: string;
+  /** Whether its certificate has room for a CA below it. A root the app
+   *  made has room for its issuing CA; a root from another tool may have
+   *  none, and then signs every certificate itself. */
+  allowsCaBelow: boolean;
   revocation: Revocation;
 }
 
@@ -816,7 +820,8 @@ let previewAlone = false;
 
 // What is plugged in before a PKI is open, chosen in the address bar:
 // `?keys=stranger` is a root with the issuing CA of some other PKI,
-// `?keys=root` the root alone, `?keys=roots` two roots, `?keys=new` two
+// `?keys=root` the root alone, `?keys=final` a root alone whose certificate
+// has no room for a CA below it, `?keys=roots` two roots, `?keys=new` two
 // YubiKeys fresh from the box, `?keys=old` one of them with firmware too
 // old for a CA, `?keys=half` one with a PIN of its own over the factory
 // PUK; anything else is a root with its own
@@ -1264,6 +1269,7 @@ const sample = {
       half: [fresh(30000001), half(30000004)],
       stranger: [sampleKey(20000003, "issuing", "Lab Issuing CA", 900, false), root],
       root: [root],
+      final: [root],
       // With two roots there is no telling which one an issuing CA is
       // checked against.
       roots: [
@@ -1297,7 +1303,7 @@ const sample = {
     previewAdopted = true;
     // Started from the root alone, the PKI has no issuing CA until the
     // one on the connected YubiKey is added.
-    previewIssuingKnown = previewKeys !== "stranger" && previewKeys !== "root";
+    previewIssuingKnown = !["stranger", "root", "final"].includes(previewKeys ?? "");
     return sample.pki(path);
   },
   adoptIssuing: async (path: string): Promise<Pki> => {
@@ -1316,6 +1322,7 @@ const sample = {
         sha256:
           "3F 9A 21 C4 7E 05 B8 D2 61 0C 94 AF 5B E7 13 88 2D F0 46 9B C1 7A 30 E5 8C 14 D9 62 A7 0B F3 5E",
         sha1: "8B 41 F2 0D 6C A9 37 E4 15 9F 70 C8 2A B6 53 DE 91 04 7C 3B",
+        allowsCaBelow: previewKeys !== "final",
         revocation: sampleRevocation("root"),
       },
       issuing: previewIssuingKnown
@@ -1327,6 +1334,7 @@ const sample = {
             sha256:
               "A1 5C 08 E3 9D 42 7B F6 20 C7 35 8E D4 19 6A B0 F8 03 5D 92 4E C6 71 2B 89 E0 3A D7 14 6F B5 C2",
             sha1: "2E 97 C0 5A 13 F4 8D 66 B2 09 E1 7C 35 A8 4F D0 9B 21 6E 73",
+            allowsCaBelow: false,
             revocation: sampleRevocation("issuing"),
           }
         : null,

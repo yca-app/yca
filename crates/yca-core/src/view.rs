@@ -15,7 +15,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::device::{CaRole, Devices};
 use crate::export::{CERTIFICATE_FILE, ExportForm, FULLCHAIN_FILE, P12_FILE};
-use crate::{Error, LeafProfile, Record, Status, Store};
+use crate::{Error, LeafProfile, Record, Status, Store, ca_allows_a_ca_below};
 
 /// The slot of a YubiKey's own attestation certificate.
 const ATTESTATION_SLOT: &str = "f9";
@@ -144,6 +144,11 @@ pub struct CaView {
     /// be worked out.
     pub sha256: String,
     pub sha1: String,
+    /// Whether its certificate has room for a CA below it. A root that
+    /// yca made has room for one, its issuing CA. A root from another tool
+    /// may have none: it signs certificates itself, and no issuing CA can
+    /// be made or taken over for it.
+    pub allows_ca_below: bool,
     pub revocation: RevocationView,
 }
 
@@ -300,6 +305,13 @@ pub fn workspace(store: &Store) -> Result<PkiView, Error> {
                 .map(|p| p.sha256.clone())
                 .unwrap_or_default(),
             sha1: prints.as_ref().map(|p| p.sha1.clone()).unwrap_or_default(),
+            // A certificate that cannot be read says nothing against it;
+            // whatever would be made below it asks again.
+            allows_ca_below: store
+                .ca_certificate_der(role)
+                .ok()
+                .and_then(|der| ca_allows_a_ca_below(&der).ok())
+                .unwrap_or(true),
             subject: ca.subject.clone(),
             yubikey: ca.yubikey,
             not_after: timestamp(ca.not_after),

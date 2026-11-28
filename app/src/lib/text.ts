@@ -220,6 +220,7 @@ export const t = {
       `The workspace has no certificate with the serial number ${serial}, or more than one that begins with it.`,
     revoked: "A revoked certificate is not issued again.",
     noIssuing: "This workspace has no issuing CA.",
+    noRoom: "The root CA of this workspace allows no CA below it, so it cannot get an issuing CA.",
   },
 
   // Groups of certificates
@@ -324,6 +325,7 @@ export const t = {
   } satisfies Record<CaRole, string>,
   noIssuing: "None",
   noIssuingAbout: "The root CA signs certificates itself.",
+  noIssuingRoom: "Its certificate allows no CA below it.",
   validUntil: (date: string) => `Valid until ${date}`,
   keyConnected: "YubiKey connected",
   // Short enough for one line in the narrower card of the issuing CA, next

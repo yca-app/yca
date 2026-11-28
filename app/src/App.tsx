@@ -492,6 +492,8 @@ export default function App() {
     switch (wanted.kind) {
       case "setup":
         if (wanted.issuing && !pki) return failed(t.agent.noWorkspace);
+        // Said before the wizard is put up for nothing.
+        if (wanted.issuing && pki && !pki.root.allowsCaBelow) return failed(t.agent.noRoom);
         // The wizard for a new authority starts where no workspace is open.
         show = () => {
           if (wanted.issuing) setAdding(true);

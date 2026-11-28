@@ -58,7 +58,7 @@ use x509_parser::revocation_list::CertificateRevocationList;
 
 use zeroize::Zeroizing;
 
-use crate::authority::encode_pem;
+use crate::authority::{NO_CA_BELOW, allows_a_ca_below, encode_pem, signs_certificates};
 use crate::device::CaRole;
 use crate::export::{
     CERTIFICATE_FILE, ExportForm, ExportSource, FULLCHAIN_FILE, INTERMEDIATE_FILE, KEY_FILE,
@@ -709,6 +709,13 @@ impl Store {
                 "the issuing CA certificate is not signed by the root CA of this workspace"
                     .to_owned(),
             ));
+        }
+        // Signed by the root, and still no CA that works: another tool
+        // made it under a root whose own certificate has no room for one.
+        // Devices refuse what it signs, so it is not what this workspace
+        // signs with from day to day.
+        if !allows_a_ca_below(&root)? {
+            return Err(Error::Store(NO_CA_BELOW.to_owned()));
         }
 
         // A replaced issuing CA stays on file: the certificates it issued
@@ -2262,11 +2269,11 @@ fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
 }
 
 fn require_ca(certificate: &X509Certificate<'_>) -> Result<(), Error> {
-    let is_ca = certificate
-        .basic_constraints()
-        .map_err(|e| Error::Parse(e.to_string()))?
-        .is_some_and(|ext| ext.value.ca);
-    if is_ca { Ok(()) } else { Err(Error::NotCa) }
+    if signs_certificates(certificate)? {
+        Ok(())
+    } else {
+        Err(Error::NotCa)
+    }
 }
 
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Error> {

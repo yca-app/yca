@@ -387,6 +387,107 @@ fn a_root_with_more_to_its_name_shares_no_name_with_a_ca_below_it() {
         .unwrap();
 }
 
+/// A root as another tool may have made it: with this much room for CAs
+/// below it, and a key that is for these things.
+fn foreign_root(
+    room: rcgen::BasicConstraints,
+    key_is_for: Vec<rcgen::KeyUsagePurpose>,
+    at: OffsetDateTime,
+) -> (Vec<u8>, KeyPair) {
+    let key = ec_key();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(room);
+    params.key_usages = key_is_for;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Foreign Root CA");
+    params.not_before = at - Duration::minutes(5);
+    params.not_after = at + Duration::days(3650);
+    let certificate = params.self_signed(&key).unwrap();
+    (certificate.der().to_vec(), key)
+}
+
+#[test]
+fn a_root_with_no_room_for_a_ca_below_it_gets_no_issuing_ca() {
+    use rcgen::{BasicConstraints, KeyUsagePurpose};
+
+    let at = now();
+    let signs = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    // Path length zero: this root signs certificates of devices, and no CA.
+    let (der, key) = foreign_root(BasicConstraints::Constrained(0), signs.clone(), at);
+    assert!(!yca_core::ca_allows_a_ca_below(&der).unwrap());
+    // Asked before a key is made for the new CA, with the root's
+    // certificate alone, and once more where the root would sign.
+    let refused = yca_core::issuing_ca_fits(&der, "Foreign Issuing CA", at);
+    assert!(
+        matches!(&refused, Err(Error::InvalidRequest(why)) if why.contains("cannot have an issuing CA below it")),
+        "{refused:?}"
+    );
+    let root = Authority::load(&der, key).unwrap();
+    assert!(matches!(
+        root.create_issuing("Foreign Issuing CA", ec_key(), at),
+        Err(Error::InvalidRequest(_))
+    ));
+    // It goes on signing certificates itself.
+    let leaf = root
+        .issue(
+            &LeafRequest::tls_server(["nas.example"]).unwrap(),
+            &ec_key(),
+            at,
+        )
+        .unwrap();
+    parse(leaf.der())
+        .verify_signature(Some(parse(&der).public_key()))
+        .unwrap();
+
+    // Room for one, or no bound at all, is room enough.
+    for room in [
+        BasicConstraints::Constrained(1),
+        BasicConstraints::Unconstrained,
+    ] {
+        let (der, key) = foreign_root(room, signs.clone(), at);
+        assert!(yca_core::ca_allows_a_ca_below(&der).unwrap());
+        let root = Authority::load(&der, key).unwrap();
+        root.create_issuing("Foreign Issuing CA", ec_key(), at)
+            .unwrap();
+    }
+
+    // The issuing CA yca makes has no room below it either: nothing is
+    // made under it.
+    let (_, issuing) = two_tier(ec_key, at);
+    assert!(!yca_core::ca_allows_a_ca_below(issuing.certificate_der()).unwrap());
+    assert!(matches!(
+        issuing.create_issuing("One Too Many CA", ec_key(), at),
+        Err(Error::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn a_ca_whose_key_is_not_for_signing_certificates_is_no_ca() {
+    use rcgen::{BasicConstraints, KeyUsagePurpose};
+
+    // Marked as a CA, with a key usage that leaves the signing of
+    // certificates out: whoever checks a chain refuses what it signs.
+    let at = now();
+    let (der, key) = foreign_root(
+        BasicConstraints::Constrained(1),
+        vec![KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature],
+        at,
+    );
+    assert!(matches!(Authority::load(&der, key), Err(Error::NotCa)));
+    assert!(matches!(
+        yca_core::issuing_ca_fits(&der, "Foreign Issuing CA", at),
+        Err(Error::NotCa)
+    ));
+
+    // A CA that says nothing of what its key is for may sign anything.
+    let (der, key) = foreign_root(BasicConstraints::Constrained(1), Vec::new(), at);
+    assert!(parse(&der).key_usage().unwrap().is_none());
+    let root = Authority::load(&der, key).unwrap();
+    root.create_issuing("Foreign Issuing CA", ec_key(), at)
+        .unwrap();
+}
+
 #[test]
 fn an_expired_ca_issues_nothing() {
     let at = now();

@@ -59,11 +59,16 @@ export function Sidebar({
   onClose,
 }: Props) {
   const connected = devices?.usable ?? [];
+  // A root from another tool may have a certificate with no room for a CA
+  // below it. Then there is no issuing CA to offer or to make: devices
+  // would refuse whatever it signed.
+  const room = pki.root.allowsCaBelow;
   // An issuing CA of this PKI's root that is plugged in while the PKI has
   // none yet: the one to offer.
-  const candidate = pki.issuing
-    ? undefined
-    : connected.find((device) => device.ca?.role === "issuing" && device.ca.signedByRoot);
+  const candidate =
+    pki.issuing || !room
+      ? undefined
+      : connected.find((device) => device.ca?.role === "issuing" && device.ca.signedByRoot);
   const known = new Set([pki.root.yubikey, pki.issuing?.yubikey, candidate?.serial]);
 
   const rootCard = (
@@ -87,7 +92,8 @@ export function Sidebar({
       known={devices !== null}
       candidate={candidate}
       onAdopt={() => candidate && onAdoptIssuing(candidate.serial)}
-      onAdd={onAddIssuing}
+      onAdd={room ? onAddIssuing : undefined}
+      noRoom={!room}
       onReplace={onReplaceIssuing}
       onKeyTask={onKeyTask}
     />
@@ -329,6 +335,7 @@ function CaCard({
   candidate,
   onAdopt,
   onAdd,
+  noRoom,
   onReplace,
   onKeyTask,
   onTrust,
@@ -347,6 +354,9 @@ function CaCard({
   onAdopt?: () => void;
   /** Starts making this CA, where there is none to take over. */
   onAdd?: () => void;
+  /** The root CA's certificate has no room for this CA below it, so there
+   *  is none to make or to take over. */
+  noRoom?: boolean;
   /** Starts making a CA to take this one's place. */
   onReplace?: () => void;
   /** Starts something to do with the PIN of this CA's YubiKey, or its
@@ -373,11 +383,14 @@ function CaCard({
               {t.adoptIssuing}
             </Button>
           </>
+        ) : onAdd ? (
+          <Button variant="outline" size="sm" className="mt-2 h-[26px] w-full" onClick={onAdd}>
+            {t.addIssuing}
+          </Button>
         ) : (
-          onAdd && (
-            <Button variant="outline" size="sm" className="mt-2 h-[26px] w-full" onClick={onAdd}>
-              {t.addIssuing}
-            </Button>
+          // Said in place of the button that is not there.
+          noRoom && (
+            <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">{t.noIssuingRoom}</p>
           )
         )}
       </div>

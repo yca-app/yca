@@ -582,6 +582,33 @@ fn a_key_usage_that_cannot_be_read_makes_no_ca_and_no_error_of_one_that_is_none(
 }
 
 #[test]
+fn a_validity_longer_than_the_calendar_limits_nothing() {
+    // A program may ask for any number of days, up to millions, which end
+    // after the last date there is. Signing does not fall over for it: the
+    // certificate lives as long as its CA, as with no limit at all.
+    let at = now();
+    let (_, issuing) = two_tier(ec_key, at);
+    for profile in [
+        LeafRequest::tls_client("alice").unwrap(),
+        LeafRequest::ipsec_gateway(["vpn.example"]).unwrap(),
+        LeafRequest::ipsec_client("bob@example.com").unwrap(),
+    ] {
+        for days in [3_000_000, i64::from(u32::MAX)] {
+            let request = profile.clone().valid_for(Duration::days(days)).unwrap();
+            let issued = issuing.issue(&request, &ec_key(), at).unwrap();
+            assert_eq!(issued.not_after(), issuing.not_after());
+        }
+    }
+    // A web server is cut to 825 days whatever is asked.
+    let request = LeafRequest::tls_server(["nas.example"])
+        .unwrap()
+        .valid_for(Duration::days(i64::from(u32::MAX)))
+        .unwrap();
+    let issued = issuing.issue(&request, &ec_key(), at).unwrap();
+    assert!(issued.not_after() - at <= Duration::days(825));
+}
+
+#[test]
 fn an_expired_ca_issues_nothing() {
     let at = now();
     let (root, issuing) = two_tier(ec_key, at);

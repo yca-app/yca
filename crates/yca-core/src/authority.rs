@@ -112,8 +112,12 @@ impl<S: SigningKey> Authority<S> {
 
         let not_before = start_of_validity(now);
         let not_after = match request.max_validity() {
-            // X.509 validity includes both end points, hence the second.
-            Some(max) => self.not_after.min(not_before + max - Duration::seconds(1)),
+            // X.509 validity includes both end points, hence the second. A
+            // limit that reaches past the last date there is, as millions of
+            // days asked for do, limits nothing: the CA's own end does.
+            Some(max) => not_before
+                .checked_add(max - Duration::seconds(1))
+                .map_or(self.not_after, |end| self.not_after.min(end)),
             None => self.not_after,
         };
 

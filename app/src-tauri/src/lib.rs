@@ -14,7 +14,7 @@ mod update;
 mod window;
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use tauri::Manager;
 use yca_core::Store;
@@ -41,6 +41,18 @@ impl KeyLock {
         // as any other.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The keys for the caller, if no other command is talking to them at
+    /// this moment. A lock that a command left behind when it panicked is
+    /// free like any other: taken for a busy one, it would keep the window
+    /// from seeing the YubiKeys until the app was started again.
+    pub(crate) fn now(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.0.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(left)) => Some(left.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
 }
 
 /// The connected YubiKeys. Reads only and needs no PIN.
@@ -57,7 +69,7 @@ fn devices(
     lock: tauri::State<'_, KeyLock>,
     pki_path: Option<String>,
 ) -> Result<DevicesView, String> {
-    let Ok(_idle) = lock.0.try_lock() else {
+    let Some(_idle) = lock.now() else {
         return Err("busy".to_owned());
     };
     // Nor behind another program that is talking to them: the command
@@ -218,6 +230,28 @@ mod tests {
             drop(looking);
             waiting.join().unwrap();
         });
+    }
+
+    #[test]
+    fn a_lock_left_behind_by_a_panic_does_not_keep_the_keys_out_of_sight() {
+        let lock = std::sync::Arc::new(KeyLock(Mutex::new(())));
+        // Free, then taken by a command, then free again.
+        assert!(lock.now().is_some());
+        let held = lock.wait();
+        assert!(lock.now().is_none());
+        drop(held);
+
+        // A command that panics while it has the keys leaves the lock
+        // poisoned. The window's look at the keys takes it all the same.
+        let panicking = lock.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = panicking.wait();
+            panic!("a command that went wrong");
+        })
+        .join();
+        assert!(lock.0.is_poisoned());
+        assert!(lock.now().is_some());
+        drop(lock.wait());
     }
 
     #[test]

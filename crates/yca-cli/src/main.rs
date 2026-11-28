@@ -92,7 +92,9 @@ fn answer_with_certificate(
 )]
 struct Cli {
     /// Answer with one JSON document on standard output, for scripts and
-    /// agents. What is otherwise printed goes to standard error.
+    /// agents, also where the arguments are wrong. What is otherwise
+    /// printed goes to standard error. --help and --version answer in text
+    /// all the same.
     #[arg(long, global = true)]
     json: bool,
 
@@ -653,7 +655,10 @@ impl Algorithm {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(refused) => arguments_refused(&refused),
+    };
     let json = cli.json;
     JSON.store(json, Ordering::Relaxed);
     let done = run(cli.command);
@@ -679,6 +684,39 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// Arguments that could not be read, or a request for help or for the
+/// version, which clap hands back the same way.
+///
+/// A script that asked for JSON reads one document on standard output,
+/// and wrong arguments are answered with one like anything else that went
+/// wrong: what was wrong, as `error`, with clap's exit status for it. Help
+/// and the version are what was asked for, and come as text.
+fn arguments_refused(refused: &clap::Error) -> ! {
+    use clap::error::ErrorKind;
+
+    let asked_for = matches!(
+        refused.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    );
+    if asked_for || !json_asked_for() {
+        refused.exit();
+    }
+    let said = refused.render().to_string();
+    let said = said.trim();
+    let said = said.strip_prefix("error: ").unwrap_or(said);
+    println!("{}", serde_json::json!({ "error": said }));
+    std::process::exit(refused.exit_code());
+}
+
+/// Whether `--json` is among the arguments, for when they could not be
+/// read as a whole. What follows `--` is no option.
+fn json_asked_for() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .take_while(|argument| argument != "--")
+        .any(|argument| argument == "--json")
 }
 
 fn run(command: Command) -> Result<()> {

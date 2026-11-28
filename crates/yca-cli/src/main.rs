@@ -505,9 +505,11 @@ enum Command {
         #[arg(long, hide = true, conflicts_with_all = ["root_device", "store"])]
         throwaway_root: bool,
 
-        /// Directory to write the certificate and the attestation to.
-        #[arg(long, default_value = "out")]
-        out: PathBuf,
+        /// Directory to write the certificate and the attestation to where
+        /// no workspace is named: `out` unless another is given. With
+        /// --store they are kept in the workspace and written nowhere else.
+        #[arg(long, conflicts_with = "store")]
+        out: Option<PathBuf>,
     },
 
     /// Build a throwaway CA with in-memory keys and issue one TLS server
@@ -769,7 +771,13 @@ fn run(command: Command) -> Result<()> {
             throwaway_root: true,
             out,
             ..
-        } => init_issuing_under_throwaway_root(&name, device, key, replace, &out),
+        } => init_issuing_under_throwaway_root(
+            &name,
+            device,
+            key,
+            replace,
+            out.as_deref().unwrap_or(Path::new(DEFAULT_OUT)),
+        ),
         Command::InitIssuing {
             name,
             device,
@@ -786,8 +794,7 @@ fn run(command: Command) -> Result<()> {
             root_device,
             key,
             replace,
-            store.as_deref().map(|dir| EnterInto { dir, revoke_old }),
-            &out,
+            NewCaGoes::of(store.as_deref(), revoke_old, out.as_deref()),
         ),
         Command::Demo {
             hosts,
@@ -1692,15 +1699,40 @@ struct EnterInto<'a> {
     revoke_old: bool,
 }
 
+/// The directory files go into where no other is named and no workspace
+/// takes them.
+const DEFAULT_OUT: &str = "out";
+
+/// Where a new issuing CA goes besides its YubiKey: into a workspace, or
+/// as files into a directory. Never both. A workspace keeps the
+/// certificate and the YubiKey's attestation of its key in its own folder,
+/// and yca writes nothing beside a workspace it was given.
+enum NewCaGoes<'a> {
+    Workspace(EnterInto<'a>),
+    Directory(&'a Path),
+}
+
+impl<'a> NewCaGoes<'a> {
+    fn of(store: Option<&'a Path>, revoke_old: bool, out: Option<&'a Path>) -> Self {
+        match store {
+            Some(dir) => Self::Workspace(EnterInto { dir, revoke_old }),
+            None => Self::Directory(out.unwrap_or(Path::new(DEFAULT_OUT))),
+        }
+    }
+}
+
 fn init_issuing(
     name: &str,
     serial: u32,
     root_serial: Option<u32>,
     key: CaKey,
     replace: bool,
-    workspace: Option<EnterInto<'_>>,
-    out: &Path,
+    goes: NewCaGoes<'_>,
 ) -> Result<()> {
+    let (workspace, out) = match goes {
+        NewCaGoes::Workspace(workspace) => (Some(workspace), None),
+        NewCaGoes::Directory(out) => (None, Some(out)),
+    };
     let revoke_old = workspace.as_ref().is_some_and(|w| w.revoke_old);
     let store = workspace.map(|w| w.dir);
     let found = yubikeys()?;
@@ -1802,6 +1834,7 @@ fn init_issuing(
     say!("Valid until {}", issuing.not_after().date());
     if let Some(store) = &store {
         say!("Entered into {} as its issuing CA.", store.dir().display());
+        answer_with_workspace(store)?;
     }
     if let Some(old) = &replaced {
         say!();
@@ -1819,13 +1852,17 @@ fn init_issuing(
             );
         }
     }
-    write_new_ca(
-        out,
-        "issuing.pem",
-        "issuing CA certificate; travels with every certificate it signs",
-        &issuing.certificate_pem(),
-        attestation.as_ref(),
-    )
+    match out {
+        Some(out) => write_new_ca(
+            out,
+            "issuing.pem",
+            "issuing CA certificate; travels with every certificate it signs",
+            &issuing.certificate_pem(),
+            attestation.as_ref(),
+        ),
+        // The workspace has both, and nothing is written beside it.
+        None => Ok(()),
+    }
 }
 
 /// The same as [`init_issuing`], except that the root is a key in memory
@@ -2369,7 +2406,7 @@ fn folder_in(
 fn target<'a>(folder: Option<&'a CertificateFolder>, out: Option<&'a Path>) -> Target<'a> {
     match folder {
         Some(folder) => Target::Folder(folder),
-        None => Target::Directory(out.unwrap_or(Path::new("out"))),
+        None => Target::Directory(out.unwrap_or(Path::new(DEFAULT_OUT))),
     }
 }
 
@@ -2498,4 +2535,33 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
         .with_context(|| format!("could not write {}", path.display()))?;
     file.write_all(contents)
         .with_context(|| format!("could not write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_issuing_ca_for_a_workspace_is_written_nowhere_else() {
+        let workspace = Path::new("/somewhere/workspace");
+        // Into the workspace, and into no directory, whatever is said of
+        // one: yca writes nothing beside a workspace it was given.
+        for out in [None, Some(Path::new("elsewhere"))] {
+            match NewCaGoes::of(Some(workspace), true, out) {
+                NewCaGoes::Workspace(into) => {
+                    assert_eq!(into.dir, workspace);
+                    assert!(into.revoke_old);
+                }
+                NewCaGoes::Directory(out) => panic!("also written to {}", out.display()),
+            }
+        }
+
+        // Without a workspace, into the directory that was named, or `out`.
+        for (named, expected) in [(None, "out"), (Some(Path::new("elsewhere")), "elsewhere")] {
+            match NewCaGoes::of(None, false, named) {
+                NewCaGoes::Directory(out) => assert_eq!(out, Path::new(expected)),
+                NewCaGoes::Workspace(_) => panic!("there is no workspace"),
+            }
+        }
+    }
 }

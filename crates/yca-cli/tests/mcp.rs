@@ -574,3 +574,59 @@ fn a_person_who_takes_their_time_is_waited_for() {
     let (failed, _) = agent.call("wait_for_request", json!({ "request_id": id }));
     assert!(failed);
 }
+
+#[test]
+fn a_request_that_is_taken_back_leaves_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    workspace(&path);
+    let folder = path.to_str().unwrap().to_owned();
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+
+    // The window: busy with something else, then waiting to see whether
+    // the request is still wanted. A line that ends is a request taken
+    // back.
+    let window = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut from_server = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        from_server.read_line(&mut line).unwrap();
+        let mut stream = stream;
+        writeln!(stream, r#"{{"state":"queued"}}"#).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut more = String::new();
+        matches!(from_server.read_line(&mut more), Ok(0))
+    });
+
+    let mut agent = Agent::start(&socket);
+    agent.ask(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Agent" } }),
+    );
+    let (failed, said) = agent.call(
+        "sign_revocation_list",
+        json!({ "workspace": folder, "ca": "issuing" }),
+    );
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "queued");
+    // What the agent is told is what happens.
+    assert!(
+        said["message"].as_str().unwrap().contains("cancel_request"),
+        "{said}"
+    );
+    let id = said["request_id"].as_str().unwrap().to_owned();
+
+    let (failed, said) = agent.call("cancel_request", json!({ "request_id": id }));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "cancelled");
+    assert!(window.join().unwrap(), "the window still has the request");
+
+    // Nothing is left to wait for, or to take back again.
+    let (failed, _) = agent.call("wait_for_request", json!({ "request_id": id }));
+    assert!(failed);
+    let (failed, _) = agent.call("cancel_request", json!({ "request_id": id }));
+    assert!(failed);
+}

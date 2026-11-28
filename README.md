@@ -145,7 +145,7 @@ That is the command inside the app. If you built `yca` yourself, name the place 
 
 The agent can then look at your YubiKeys and workspaces, sort certificates into groups, write their files again in the form another upload form asks for, and mark them as revoked. For anything that needs a signature (a new certificate, a renewal, a revocation list) it asks the app instead: the window opens the usual dialog, filled in with what the agent asked for and saying who asks. You check it, type the PIN and touch the key, and the agent is told how it went. Deleting a certificate and starting a workspace in a folder the agent names are put to you the same way, and creating a CA opens the wizard for you to go through.
 
-You are not interrupted: a request that comes while you are in the middle of something in the window waits until you are done, and one whose agent has gone away in the meantime is dropped.
+You are not interrupted: a request that comes while you are in the middle of something in the window waits until you are done, and one whose agent has gone away in the meantime, or has taken it back, is dropped.
 
 There is no way to give an agent a PIN, a PUK or a password through `yca`, and `yca mcp` has no way to reset a YubiKey or to delete a certificate without you. If an agent asks you for a PIN, do not tell it.
 

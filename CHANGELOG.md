@@ -34,6 +34,7 @@ What changed in each release, written for the people who use the app. The format
 - **A reset names everything it destroys.** Before a YubiKey is reset, the window and `yca reset` list what is on it. The window left out what is in slot 9c when that is not a CA, and both left out keys without a certificate in the other slots. A certificate that another tool stored compressed was taken for none, and a certificate in slot 9d was named a second time, under the number of a slot that does not exist, which `yca devices` did as well. Each is now named, and once.
 - **The trust dialog hands out the root certificate of the workspace that is open.** It kept the file it had found the last time, and showed it while it looked for the one of the workspace open now, or for good where that look failed: Show in Finder then led to the root certificate of the workspace that was open before, under the name of this one.
 - **A program cannot hear the answers to the request of another.** The app knew a request from an agent by the id the program gave it. Another program that gave the same id got the answers to that request, or took it back when it hung up. The app now gives each request an id of its own.
+- **An agent can take back a request it no longer wants.** `yca mcp` told an agent that a request it stopped waiting for was taken back, but the request stayed with the window as long as the session ran, and its dialog could come up long after. The new tool `cancel_request` takes it back, and the agent is told how long a request stays.
 
 ## 1.0.2 (2026-11-28)
 

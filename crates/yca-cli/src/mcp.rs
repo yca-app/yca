@@ -77,7 +77,8 @@ call wait_for_request with it. The person is never interrupted: if they have \
 something else open in the window, your request waits behind it and you get \
 state \"queued\" at once. Then tell them that a dialog of yours is waiting \
 until they finish or close what they have open, and wait the same way. \
-Nothing needs the person as long as you only read, sort or revoke.
+A request you no longer want is taken back with cancel_request. Nothing \
+needs the person as long as you only read, sort or revoke.
 
 Never ask for a PIN, PUK or password, and never offer to enter one: you \
 cannot, and the person should not tell you. A revoked certificate is refused \
@@ -363,6 +364,19 @@ impl Server {
                 })?;
                 self.settle(id, desk, heard)
             }
+            // Letting go of the line to the app is what takes a request
+            // back: the window closes its dialog, or does not show it.
+            "cancel_request" => {
+                let id = text(arguments, "request_id")?;
+                self.waiting.remove(&id).ok_or_else(|| {
+                    anyhow!("no request {id} is waiting; it has ended or was never made")
+                })?;
+                Ok(json!({
+                    "state": "cancelled",
+                    "message": "The request is taken back: its dialog is closed, or it is not \
+                                shown.",
+                }))
+            }
             other => bail!("yca has no tool called {other}"),
         }
     }
@@ -445,8 +459,9 @@ impl Server {
                 "message": "The person has something else open in the CA for YubiKey window, \
                             and your request waits behind it: it is shown there as soon as they \
                             finish or close what they have open. Tell them so now, then call \
-                            wait_for_request with this request_id. If you stop waiting, the \
-                            request is taken back.",
+                            wait_for_request with this request_id. It stays with the window \
+                            until the person answers it, you take it back with \
+                            cancel_request, or this session ends.",
             })
         } else {
             json!({
@@ -454,8 +469,9 @@ impl Server {
                 "request_id": id,
                 "message": "The dialog is open in the CA for YubiKey window and the person has \
                             not finished. Tell them to look at it and at their YubiKey, then call \
-                            wait_for_request with this request_id. If you stop waiting, the \
-                            request is taken back.",
+                            wait_for_request with this request_id. It stays with the window \
+                            until the person answers it, you take it back with \
+                            cancel_request, or this session ends.",
             })
         }
     }
@@ -919,6 +935,14 @@ fn tools() -> Value {
             "Wait for the person at the window",
             "Waits further for a request that returned state waiting, until the person has signed, declined, or the wait is over again.".to_owned(),
             json!({ "request_id": { "type": "string", "description": "The request_id that came with state waiting." } }),
+            &["request_id"],
+            changes.clone(),
+        ),
+        tool(
+            "cancel_request",
+            "Take back a request",
+            "Takes back a request that returned state waiting or queued: its dialog in the app's window is closed, or it is not shown. The person is not asked.".to_owned(),
+            json!({ "request_id": { "type": "string", "description": "The request_id that came with state waiting or queued." } }),
             &["request_id"],
             changes,
         ),

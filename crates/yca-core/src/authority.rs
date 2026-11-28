@@ -52,6 +52,9 @@ impl<S: SigningKey> Authority<S> {
         if cert.public_key().raw != key.subject_public_key_info().as_slice() {
             return Err(Error::KeyMismatch);
         }
+        if !name_copied_whole(&cert) {
+            return Err(Error::CaNameNotCopied);
+        }
 
         let not_before = cert.validity().not_before.to_datetime();
         let not_after = cert.validity().not_after.to_datetime();
@@ -187,7 +190,7 @@ impl<S: SigningKey> Authority<S> {
     }
 
     /// Confirms that a freshly signed certificate verifies against this
-    /// CA's certificate.
+    /// CA's certificate, and names this CA as its CA certificate does.
     ///
     /// `load` can only compare public keys. This is the proof that the
     /// private key which actually signed is the one the CA certificate
@@ -203,7 +206,11 @@ impl<S: SigningKey> Authority<S> {
         let issued = parse(issued_der)?;
         issued
             .verify_signature(Some(ca.public_key()))
-            .map_err(|_| Error::KeyMismatch)
+            .map_err(|_| Error::KeyMismatch)?;
+        if issued.issuer().as_raw() != ca.subject().as_raw() {
+            return Err(Error::CaNameNotCopied);
+        }
+        Ok(())
     }
 
     /// Refuses to sign at a moment the CA certificate is not valid: before
@@ -237,6 +244,11 @@ pub fn issuing_ca_fits(
     if !signs_certificates(&root)? {
         return Err(Error::NotCa);
     }
+    // The new CA's certificate names its root as the issuer, and a name
+    // that is not copied whole names another root.
+    if !name_copied_whole(&root) {
+        return Err(Error::CaNameNotCopied);
+    }
     // yca gives its roots room for one CA below them. A root from another
     // tool may have none, and a CA made below it all the same would be
     // signed, entered and reported as done, while every device refused
@@ -259,6 +271,25 @@ pub fn issuing_ca_fits(
         )));
     }
     Ok(())
+}
+
+/// Whether the library yca signs with copies the name of this CA whole
+/// into what the CA signs. It keeps one part of each kind, the last one,
+/// where the name has two (two OU, say, or `DC=home,DC=example`), and does
+/// not take a name with more than one part in one place.
+fn name_copied_whole(certificate: &X509Certificate<'_>) -> bool {
+    let mut kinds = Vec::new();
+    for place in certificate.subject().iter() {
+        let mut parts = place.iter();
+        let (Some(part), None) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        if kinds.contains(&part.attr_type()) {
+            return false;
+        }
+        kinds.push(part.attr_type());
+    }
+    true
 }
 
 /// Whether a CA certificate valid from `not_before` until `not_after` is

@@ -34,6 +34,16 @@ pub enum Error {
     )]
     CaNotYetValid(OffsetDateTime),
 
+    /// What the CA would sign would not name it as its certificate does,
+    /// as with a CA from another tool whose name has a part twice. Devices
+    /// find the CA of a certificate by that name.
+    #[error(
+        "yca cannot copy the name of this CA into what it signs, as with a name that has a part \
+         twice, such as two OU or two DC. Devices would look for another CA, so yca does not \
+         sign with this CA"
+    )]
+    CaNameNotCopied,
+
     /// The caller asked for something a profile does not allow.
     #[error("{0}")]
     InvalidRequest(String),

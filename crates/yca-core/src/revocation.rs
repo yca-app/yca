@@ -138,14 +138,19 @@ impl<S: SigningKey> Authority<S> {
     }
 
     /// The same guard as for certificates: a list signed by any key but
-    /// this CA's never leaves the library.
+    /// this CA's, or that names another CA, never leaves the library. A
+    /// device takes a list for that of the CA it names.
     fn check_list_signed_by_this_ca(&self, list_der: &[u8]) -> Result<(), Error> {
         let (_, ca) =
             X509Certificate::from_der(&self.cert_der).map_err(|e| Error::Parse(e.to_string()))?;
         let (_, list) = CertificateRevocationList::from_der(list_der)
             .map_err(|e| Error::Parse(e.to_string()))?;
         list.verify_signature(ca.public_key())
-            .map_err(|_| Error::KeyMismatch)
+            .map_err(|_| Error::KeyMismatch)?;
+        if list.issuer().as_raw() != ca.subject().as_raw() {
+            return Err(Error::CaNameNotCopied);
+        }
+        Ok(())
     }
 }
 

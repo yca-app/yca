@@ -777,6 +777,60 @@ fn an_expired_ca_issues_nothing() {
 }
 
 #[test]
+fn a_ca_whose_name_has_a_part_twice_signs_nothing() {
+    // A root from another tool whose name has two parts of one kind, two
+    // OU here. The library yca signs with keeps one part of each kind, so
+    // whatever it signed would name a CA with one OU: another CA to a
+    // device. Such a CA is not opened to sign, and none is made below it.
+    let at = now();
+    let key = ec_key();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(1));
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    for (kind, value) in [
+        (rcgen::DnType::OrganizationName, "Lab"),
+        (rcgen::DnType::OrganizationalUnitName, "Lab"),
+        (rcgen::DnType::CommonName, "Lab Root CA"),
+    ] {
+        params.distinguished_name.push(kind, value);
+    }
+    params.not_before = at - Duration::minutes(5);
+    params.not_after = at + Duration::days(3650);
+    let made = params.self_signed(&key).unwrap().der().to_vec();
+    // rcgen cannot write a part twice either. The O becomes a second OU
+    // where it stands, in the subject and in the issuer, which leaves the
+    // certificate as long as it was. Its own signature no longer holds,
+    // and nothing here looks at it.
+    const O: [u8; 5] = [0x06, 0x03, 0x55, 0x04, 0x0a];
+    const OU: [u8; 5] = [0x06, 0x03, 0x55, 0x04, 0x0b];
+    let places: Vec<usize> = made
+        .windows(O.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == O)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(places.len(), 2);
+    let mut der = made;
+    for at in places {
+        der[at..at + OU.len()].copy_from_slice(&OU);
+    }
+    assert_eq!(parse(&der).subject().iter_organizational_unit().count(), 2);
+
+    assert!(matches!(
+        Authority::load(&der, key),
+        Err(Error::CaNameNotCopied)
+    ));
+    assert!(matches!(
+        yca_core::issuing_ca_fits(&der, "Lab Issuing CA", at),
+        Err(Error::CaNameNotCopied)
+    ));
+}
+
+#[test]
 fn a_ca_whose_validity_has_not_begun_signs_nothing_yet() {
     // A root from another tool that is valid from tomorrow on, or one on a
     // computer whose clock is behind. Devices refuse what it signs until

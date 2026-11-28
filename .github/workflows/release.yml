@@ -31,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       rehearsal:
-        description: Only try the build. Its files stay with the run for a day, and no release is drafted.
+        description: Only try the build. Its files stay with the run for a day, except those for updates, and no release is drafted.
         type: boolean
         default: false
 
@@ -248,14 +248,34 @@ jobs:
 
       # The files of the release and its text, kept with the run for a day.
       # The third job drafts the release from them and then deletes them
-      # from the run. A rehearsal has no third job, and its files stay for
-      # that day.
+      # from the run.
       - name: Hand over what was signed
+        if: ${{ !inputs.rehearsal }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
           path: |
             target/release-files
+            target/release-parts/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+      # A rehearsal has no third job, and what it keeps stays with the run
+      # for a day, where anybody who is signed in to GitHub can download it.
+      # It keeps the disk image and the text, and not what an installed app
+      # updates itself from: that archive is signed with the real update
+      # key, and an installed app would accept it as an update to this
+      # version.
+      - name: Keep the files of a rehearsal
+        if: ${{ inputs.rehearsal }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal
+          path: |
+            target/release-files/*.dmg
+            target/release-files/*.dmg.sha256
+            target/release-files/THIRD-PARTY-NOTICES.txt
             target/release-parts/release-notes.md
           retention-days: 1
           if-no-files-found: error

@@ -100,7 +100,7 @@ What the workflow leaves is a draft release named after the version, which only 
 
 No tag exists yet. The workflow also refuses to build a version that is published already.
 
-With "rehearsal" ticked (`gh workflow run release.yml --ref main -f rehearsal=true`), the workflow builds, signs and notarises in the same way but drafts nothing: the third machine does not start, and the files stay with the run for a day. It is for trying out a change to the workflow or to the script.
+With "rehearsal" ticked (`gh workflow run release.yml --ref main -f rehearsal=true`), the workflow builds, signs and notarises in the same way but drafts nothing: the third machine does not start, and the files stay with the run for a day, except the archive for updates, its signature and `latest.json`. The archive is signed with the real update key, and an installed app would accept it as an update to this version. A rehearsal is for trying out a change to the workflow or to the script.
 
 ### 4. Try what was built
 

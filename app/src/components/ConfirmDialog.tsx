@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Bot, TriangleAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -13,15 +13,25 @@ import {
 import type { Pki } from "@/lib/api";
 import { t } from "@/lib/text";
 
-/** Something that cannot be undone, and so is asked about first. */
+/** Something that cannot be undone, or that a program asks for and only
+ *  the person can agree to, and so is asked about first. */
 export interface Confirmation {
   title: string;
-  /** What it is done to: the names of a certificate, the name of a CA. */
+  /** What it is done to: the names of a certificate, the name of a CA,
+   *  the folder a workspace goes into. */
   subject: string;
+  /** What it is done with, where that is more than a line: shown above
+   *  what it means. */
+  detail?: ReactNode;
   /** What it means, in a sentence or two. */
   body: string;
+  /** Something to keep in mind about it, in smaller print. */
+  footnote?: string;
   /** The word on the button that does it. */
   confirm: string;
+  /** Nothing is destroyed by it, so the button that does it is an
+   *  ordinary one and not a red one. */
+  plain?: boolean;
   /** Does it, and resolves to the workspace as it is afterwards. */
   run: () => Promise<Pki>;
   /** The program that asks for it on the person's behalf, if one does,
@@ -117,7 +127,8 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone, onBusy }: Pro
       >
         <DialogHeader>
           <DialogTitle>{asked?.title}</DialogTitle>
-          <DialogDescription>{asked?.subject}</DialogDescription>
+          {/* A path has no spaces to break at. */}
+          <DialogDescription className="wrap-anywhere">{asked?.subject}</DialogDescription>
         </DialogHeader>
         {asked?.from && (
           <p className="flex items-start gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
@@ -127,7 +138,9 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone, onBusy }: Pro
             </span>
           </p>
         )}
+        {asked?.detail}
         <p className="text-sm text-muted-foreground">{asked?.body}</p>
+        {asked?.footnote && <p className="text-xs text-muted-foreground">{asked.footnote}</p>}
         {error && (
           <p className="flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" />
@@ -138,7 +151,11 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone, onBusy }: Pro
           <Button variant="ghost" className="mr-auto" disabled={busy} onClick={close}>
             {t.cancel}
           </Button>
-          <Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
+          <Button
+            variant={asked?.plain ? "default" : "destructive"}
+            disabled={busy}
+            onClick={() => void confirm()}
+          >
             {asked?.confirm}
           </Button>
         </DialogFooter>

@@ -427,7 +427,18 @@ export type AgentAsk =
   | { kind: "delete"; serial: string }
   /** The wizard for a new certificate authority, or for an issuing CA of
    *  the open workspace. */
-  | { kind: "setup"; issuing: boolean };
+  | { kind: "setup"; issuing: boolean }
+  /** A workspace started from the CAs on the connected YubiKeys, in the
+   *  folder the request names. The YubiKeys are named by serial number
+   *  where the program named them. */
+  | { kind: "adopt"; rootDevice: number | null; issuingDevice: number | null };
+
+/** The YubiKeys a workspace is started from: the one with the root CA, and
+ *  the one with its issuing CA where that comes along. */
+export interface AdoptionKeys {
+  root: Device;
+  issuing: Device | null;
+}
 
 export interface AgentRequest {
   id: string;
@@ -645,8 +656,18 @@ export const api = {
    * Starts a PKI folder at `path` from the CAs on the connected YubiKeys.
    * Reads the keys only; no PIN.
    */
-  adoptPki: (path: string): Promise<Pki> =>
-    inApp ? invoke("adopt_pki", { path }) : sample.adopt(path),
+  adoptPki: (path: string, shown?: { root: number; issuing: number | null }): Promise<Pki> =>
+    inApp ? invoke("adopt_pki", { path, shown: shown ?? null }) : sample.adopt(path),
+  /**
+   * The connected YubiKeys a workspace would be started from if it were
+   * started now, for a program that asks for one: its root CA and the
+   * issuing CA that comes along, named by serial number where the program
+   * named them. Reads the keys only.
+   */
+  adoptionKeys: (rootDevice: number | null, issuingDevice: number | null): Promise<AdoptionKeys> =>
+    inApp
+      ? invoke("adoption_keys", { rootDevice, issuingDevice })
+      : sample.adoptionKeys(rootDevice, issuingDevice),
   /** Adds the issuing CA from a connected YubiKey to an open PKI. */
   adoptIssuing: (path: string, serial: number): Promise<Pki> =>
     inApp ? invoke("adopt_issuing", { path, serial }) : sample.adoptIssuing(path),
@@ -1050,13 +1071,20 @@ const sample = {
       list: { kind: "sign-list", role: "issuing" },
       delete: { kind: "delete", serial: "19bb6c03" },
       setup: { kind: "setup", issuing: false },
+      adopt: { kind: "adopt", rootDevice: null, issuingDevice: null },
     };
     // Several, separated by commas, come one right after the other.
     const wanted = (kind ?? "").split(",").flatMap((name) => (asks[name] ? [asks[name]] : []));
     const timer = window.setTimeout(
       () =>
         wanted.forEach((ask, index) =>
-          handler({ id: `preview-${index + 1}`, from: "Claude Code", workspace: null, ask }),
+          handler({
+            id: `preview-${index + 1}`,
+            from: "Claude Code",
+            // A workspace that is to be started names where it goes.
+            workspace: ask.kind === "adopt" ? `${previewWorkspace} 2` : null,
+            ask,
+          }),
         ),
       800,
     );
@@ -1309,6 +1337,26 @@ const sample = {
   adoptIssuing: async (path: string): Promise<Pki> => {
     previewIssuingKnown = true;
     return sample.pki(path);
+  },
+  adoptionKeys: async (
+    rootDevice: number | null,
+    issuingDevice: number | null,
+  ): Promise<AdoptionKeys> => {
+    const keys = (await sample.devices()).usable;
+    const roots = keys.filter((key) => key.ca?.role === "root");
+    const root = rootDevice === null ? roots[0] : roots.find((key) => key.serial === rootDevice);
+    if (!root || (rootDevice === null && roots.length !== 1)) {
+      throw roots.length > 1
+        ? "YubiKey error: more than one connected YubiKey holds a root CA; pick one by serial number"
+        : "YubiKey error: no connected YubiKey holds the root CA";
+    }
+    const issuing = keys.find(
+      (key) =>
+        key.ca?.role === "issuing" &&
+        key.ca.signedByRoot !== false &&
+        (issuingDevice === null || key.serial === issuingDevice),
+    );
+    return { root, issuing: issuing ?? null };
   },
   pki: async (path: string): Promise<Pki> => {
     previewHasPki = true;

@@ -576,6 +576,33 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a workspace can be started in `dir` where a program chose
+    /// the place: as [`Self::can_start_in`] asks, and only in a folder
+    /// that is not there yet or holds nothing. Starting a workspace writes
+    /// files of fixed names, a `README.txt` among them. In a folder a
+    /// person picked for it that is theirs to know; in one a program
+    /// named, nothing of theirs is to be written over.
+    pub fn can_start_afresh_in(dir: impl AsRef<Path>) -> Result<(), Error> {
+        let dir = dir.as_ref();
+        Self::can_start_in(dir)?;
+        let holds_something = match fs::read_dir(dir) {
+            // What Finder leaves in a folder that was looked at is nothing.
+            Ok(entries) => entries
+                .flatten()
+                .any(|entry| entry.file_name() != ".DS_Store"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(io_error(dir, e)),
+        };
+        if holds_something {
+            return Err(Error::Store(format!(
+                "{} is not empty. A workspace that a program asks for is started in a new \
+                 folder or an empty one, so that nothing in it is written over",
+                dir.display()
+            )));
+        }
+        Ok(())
+    }
+
     /// Opens an existing PKI folder.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
@@ -683,7 +710,6 @@ impl Store {
             }
         }
         let issuing = parse(certificate_der)?;
-        require_ca(&issuing)?;
         let serial = serial_number(&issuing);
         if let Some(before) = self.meta.retired.iter().find(|ca| ca.serial == serial) {
             return Err(Error::Store(
@@ -701,22 +727,7 @@ impl Store {
             ));
         }
         let root_der = self.ca_certificate_der(CaRole::Root)?;
-        let root = parse(&root_der)?;
-        if issuing.subject().as_raw() == issuing.issuer().as_raw()
-            || issuing.verify_signature(Some(root.public_key())).is_err()
-        {
-            return Err(Error::Store(
-                "the issuing CA certificate is not signed by the root CA of this workspace"
-                    .to_owned(),
-            ));
-        }
-        // Signed by the root, and still no CA that works: another tool
-        // made it under a root whose own certificate has no room for one.
-        // Devices refuse what it signs, so it is not what this workspace
-        // signs with from day to day.
-        if !allows_a_ca_below(&root)? {
-            return Err(Error::Store(NO_CA_BELOW.to_owned()));
-        }
+        issuing_ca_belongs(&root_der, certificate_der)?;
 
         // A replaced issuing CA stays on file: the certificates it issued
         // remain valid and still need it in their chain.
@@ -2266,6 +2277,34 @@ fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
     X509Certificate::from_der(der)
         .map(|(_, certificate)| certificate)
         .map_err(|e| Error::Parse(e.to_string()))
+}
+
+/// Whether a certificate is that of an issuing CA of the root with the
+/// certificate `root_certificate_der`, and one that can work under it:
+/// what [`Store::set_issuing`] asks of the two. For whoever has to know
+/// before there is a workspace to enter it into.
+pub fn issuing_ca_belongs(
+    root_certificate_der: &[u8],
+    issuing_certificate_der: &[u8],
+) -> Result<(), Error> {
+    let issuing = parse(issuing_certificate_der)?;
+    require_ca(&issuing)?;
+    let root = parse(root_certificate_der)?;
+    if issuing.subject().as_raw() == issuing.issuer().as_raw()
+        || issuing.verify_signature(Some(root.public_key())).is_err()
+    {
+        return Err(Error::Store(
+            "the issuing CA certificate is not signed by the root CA of this workspace".to_owned(),
+        ));
+    }
+    // Signed by the root, and still no CA that works: another tool made it
+    // under a root whose own certificate has no room for one. Devices
+    // refuse what it signs, so it is not what a workspace signs with from
+    // day to day.
+    if !allows_a_ca_below(&root)? {
+        return Err(Error::Store(NO_CA_BELOW.to_owned()));
+    }
+    Ok(())
 }
 
 fn require_ca(certificate: &X509Certificate<'_>) -> Result<(), Error> {

@@ -52,8 +52,8 @@ certificates, their files and the list of what was issued. Tools take the \
 workspace folder as an absolute path.
 
 You can look and sort by yourself: list_devices, get_workspace, trust_info, \
-set_group, repackage_certificate, revoke_certificate, revoke_replaced_ca, \
-adopt_workspace.
+set_group, repackage_certificate, revoke_certificate, revoke_replaced_ca, and \
+adopt_workspace where it adds the issuing CA to a workspace that is there.
 
 A certificate's folder holds exactly the files the upload form of its device \
 asks for, chosen with `files`: fullchain (fullchain.crt, which is the \
@@ -65,18 +65,19 @@ If it turns out to ask for something else, repackage_certificate writes the \
 files again without issuing anything. The root CA certificate is not among \
 them; trust_info says where it is.
 
-Whatever needs a signature, deletes something or creates a CA is done by the \
-person, not by you: issue_certificate, sign_request, reissue_certificate, \
-sign_revocation_list, delete_certificate, open_setup. These show a dialog in \
-the CA for YubiKey app with what you asked for. The person checks it, types \
-the PIN of the YubiKey and touches the key. Tell them to look at the app's \
-window and their YubiKey. If they have not finished when the call returns, \
-you get state \"waiting\" and a request_id: call wait_for_request with it. \
-The person is never interrupted: if they have something else open in the \
-window, your request waits behind it and you get state \"queued\" at once. \
-Then tell them that a dialog of yours is waiting until they finish or close \
-what they have open, and wait the same way. Nothing needs the person as long \
-as you only read, sort or revoke.
+Whatever needs a signature, deletes something, creates a CA or starts a new \
+workspace folder is done by the person, not by you: issue_certificate, \
+sign_request, reissue_certificate, sign_revocation_list, delete_certificate, \
+open_setup, and adopt_workspace for a folder that is no workspace yet. These \
+show a dialog in the CA for YubiKey app with what you asked for. The person \
+checks it and, where a YubiKey signs, types its PIN and touches the key. \
+Tell them to look at the app's window and their YubiKey. If they have not \
+finished when the call returns, you get state \"waiting\" and a request_id: \
+call wait_for_request with it. The person is never interrupted: if they have \
+something else open in the window, your request waits behind it and you get \
+state \"queued\" at once. Then tell them that a dialog of yours is waiting \
+until they finish or close what they have open, and wait the same way. \
+Nothing needs the person as long as you only read, sort or revoke.
 
 Never ask for a PIN, PUK or password, and never offer to enter one: you \
 cannot, and the person should not tell you. A revoked certificate is refused \
@@ -206,14 +207,28 @@ impl Server {
             }
             "adopt_workspace" => {
                 let dir = folder(arguments)?;
-                // Never in place of an issuing CA the workspace has: that
-                // is a person's to decide.
-                crate::adopt(
-                    &dir,
-                    device_serial(arguments, "root_device")?,
-                    device_serial(arguments, "issuing_device")?,
-                    false,
-                )?;
+                let root_device = device_serial(arguments, "root_device")?;
+                let issuing_device = device_serial(arguments, "issuing_device")?;
+                if !Store::exists(&dir) {
+                    // A new workspace is a folder made on the person's disk
+                    // and written to, in a place this program was told by
+                    // the agent. Whether it goes there is the person's to
+                    // say, at the window, which also shows what it would be
+                    // started from. Not worth bothering them with a folder
+                    // that could not take it.
+                    Store::can_start_afresh_in(&dir)?;
+                    return self.hand(
+                        Some(dir),
+                        Ask::Adopt {
+                            root_device,
+                            issuing_device,
+                        },
+                    );
+                }
+                // A workspace that is there gets the issuing CA it lacks.
+                // Never one in place of an issuing CA it has: that is a
+                // person's to decide.
+                crate::adopt(&dir, root_device, issuing_device, false)?;
                 Ok(serde_json::to_value(view::workspace(&Store::open(&dir)?)?)?)
             }
             "set_group" => {
@@ -752,7 +767,12 @@ fn tools() -> Value {
             "Start a workspace from YubiKeys",
             "Starts a workspace folder from the CAs that are already on the connected YubiKeys, \
              or adds the issuing CA to an existing workspace that has none. Reads the YubiKeys \
-             only and needs no PIN. It does not replace an issuing CA; to create a new CA or \
+             only and needs no PIN. A new workspace is started by the person: the app shows \
+             them the folder you named and the CAs it would start from, and they agree or \
+             not. Name a folder that is not there yet, or an empty one. That call returns \
+             state done, declined or waiting, as the tools that sign do; afterwards \
+             get_workspace shows what was started. Adding the issuing CA to a workspace that \
+             is there needs nobody. It does not replace an issuing CA; to create a new CA or \
              replace one, use open_setup.".to_owned(),
             json!({
                 "workspace": workspace,

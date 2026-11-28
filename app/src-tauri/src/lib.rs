@@ -124,6 +124,7 @@ pub fn run() {
             agent::answer_agent,
             root_for_devices,
             adopt::adopt_pki,
+            adopt::adoption_keys,
             adopt::adopt_issuing,
             issue::issue_certificate,
             manage::reissue_certificate,

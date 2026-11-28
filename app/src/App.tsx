@@ -36,6 +36,7 @@ import {
 import { Input } from "@/components/ui/input";
 import {
   api,
+  type AdoptionKeys,
   type AgentReply,
   type AgentRequest,
   type CaRole,
@@ -473,7 +474,10 @@ export default function App() {
     // is something to show: a request that is turned down changes nothing
     // the person sees.
     let workspace = pki;
-    if (wanted.kind !== "setup" && request.workspace !== null && request.workspace !== pki?.path) {
+    // The wizard goes by the workspace that is open, and a workspace that
+    // is to be started is not there to be opened yet.
+    const aboutOne = wanted.kind !== "setup" && wanted.kind !== "adopt";
+    if (aboutOne && request.workspace !== null && request.workspace !== pki?.path) {
       try {
         workspace = await api.openPki(request.workspace);
       } catch (reason) {
@@ -547,6 +551,54 @@ export default function App() {
         show = () =>
           startTask({ kind: "list", role: wanted.role, asked: { id, from, answer: reply } });
         break;
+      case "adopt": {
+        // Where a workspace goes is the program's to propose and the
+        // person's to agree to: a folder is made there and written to.
+        const folder = request.workspace;
+        if (folder === null) return failed(t.agent.noFolder);
+        // What it would be started from is looked at now, and the question
+        // names it: the root CA, and the issuing CA that comes along.
+        let keys: AdoptionKeys;
+        try {
+          keys = await api.adoptionKeys(wanted.rootDevice, wanted.issuingDevice);
+        } catch (reason) {
+          return failed(String(reason));
+        }
+        const home = await api.homeDir().catch(() => null);
+        const taken = [keys.root, ...(keys.issuing ? [keys.issuing] : [])];
+        show = () =>
+          ask({
+            title: t.agent.adoptTitle,
+            subject:
+              home !== null && folder.startsWith(`${home}/`)
+                ? `~${folder.slice(home.length)}`
+                : folder,
+            detail: <TakenKeys keys={taken} />,
+            body: keys.issuing ? t.agent.adoptBody : t.agent.adoptBodyRootOnly,
+            footnote: t.workspaceBackup,
+            confirm: t.agent.adoptConfirm,
+            plain: true,
+            run: async () => {
+              // Exactly the YubiKeys the question named.
+              const started = await api.adoptPki(folder, {
+                root: keys.root.serial,
+                issuing: keys.issuing?.serial ?? null,
+              });
+              // The window is on its way to the workspace that was just
+              // started. It is shown in the same breath in which the
+              // question closes, when this is handed on as done.
+              meant.current = started.path;
+              localStorage.setItem(REMEMBERED_FOLDER, started.path);
+              setError(null);
+              return started;
+            },
+            from,
+            requestId: id,
+            onSettled: (done) =>
+              reply(done ? { state: "done", result: { workspace: folder } } : { state: "declined" }),
+          });
+        break;
+      }
       case "delete": {
         const certificate = find(wanted.serial);
         if (!certificate) return failed(t.agent.noCertificate(wanted.serial));
@@ -569,7 +621,7 @@ export default function App() {
         break;
       }
     }
-    if (wanted.kind !== "setup" && !workspace) return failed(t.agent.noWorkspace);
+    if (aboutOne && !workspace) return failed(t.agent.noWorkspace);
     // Working it out took a moment, and the person may have started on
     // something of their own meanwhile. Then it goes back to wait.
     if (seen.current.occupied) {
@@ -684,6 +736,15 @@ export default function App() {
           task={keyAsked?.task ?? "change"}
           workspaceRole={null}
           onDone={() => void refreshDevices()}
+        />
+        {/* What a program asks for where no workspace is open: one to be
+            started from the YubiKeys. */}
+        <ConfirmDialog
+          open={confirming}
+          onOpenChange={setConfirming}
+          asked={asked}
+          onDone={showChanged}
+          onBusy={setConfirmedRuns}
         />
       </>
     );
@@ -1183,6 +1244,44 @@ function listNotices(pki: Pki): { role: CaRole; text: string; hint: string }[] {
     }
   }
   return notices;
+}
+
+/** The CAs a workspace is started from, each with the YubiKey it is on,
+ *  as the start screen lists them. */
+function TakenKeys({ keys }: { keys: Device[] }) {
+  return (
+    <ul className="divide-y rounded-xl border">
+      {keys.map(
+        (key) =>
+          key.ca && (
+            <li key={key.serial} className="flex items-start gap-3 px-4 py-2.5">
+              <Usb className="mt-0.5 size-4 shrink-0 text-connected" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">
+                  {t.holdsCa(t.role[key.ca.role], commonName(key.ca.subject))}
+                </span>
+                <span className="mt-0.5 flex items-baseline gap-2 text-xs text-muted-foreground">
+                  <KeyName serial={key.serial} />
+                  <span title={t.firmwareAbout(key.firmware)}>{t.firmware(key.firmware)}</span>
+                </span>
+                {/* What the key of a CA from another tool lacks, said before
+                    the CA is taken over. */}
+                {key.ca.generatedOnDevice === false && (
+                  <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+                    {t.keyImported}
+                  </span>
+                )}
+                {key.ca.touchEveryTime === false && (
+                  <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+                    {t.keyTouchNotAlways}
+                  </span>
+                )}
+              </span>
+            </li>
+          ),
+      )}
+    </ul>
+  );
 }
 
 /** What the window shows before any workspace is open. */

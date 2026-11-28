@@ -161,6 +161,58 @@ fn a_certificate_that_cannot_sign_certificates_starts_no_workspace() {
 }
 
 #[test]
+fn a_workspace_a_program_asks_for_starts_only_where_nothing_is() {
+    let dir = tempfile::tempdir().unwrap();
+    // Not there yet, or there and empty: free.
+    Store::can_start_afresh_in(dir.path().join("new")).unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    Store::can_start_afresh_in(&empty).unwrap();
+    // What Finder leaves in a folder that was looked at is nothing.
+    fs::write(empty.join(".DS_Store"), "").unwrap();
+    Store::can_start_afresh_in(&empty).unwrap();
+
+    // Anything else in it is somebody's, and a workspace started there
+    // would write its own files of the same names over it.
+    let notes = dir.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("README.txt"), "mine").unwrap();
+    let refused = Store::can_start_afresh_in(&notes);
+    assert!(
+        matches!(&refused, Err(Error::Store(why)) if why.contains("is not empty")),
+        "{refused:?}"
+    );
+    // A person who picks such a folder themselves may have it, as before.
+    Store::can_start_in(&notes).unwrap();
+
+    // A workspace is no place to start another one, either way.
+    let pki = pki();
+    assert!(Store::can_start_afresh_in(pki.store.dir()).is_err());
+    assert!(Store::can_start_in(pki.store.dir()).is_err());
+}
+
+#[test]
+fn an_issuing_ca_is_told_to_belong_before_there_is_a_workspace() {
+    let at = now();
+    let root = Authority::create_root("Test Root CA", key(), at).unwrap();
+    let issuing = root.create_issuing("Test Issuing CA", key(), at).unwrap();
+    let other = Authority::create_root("Other Root CA", key(), at).unwrap();
+
+    yca_core::issuing_ca_belongs(root.certificate_der(), issuing.certificate_der()).unwrap();
+    // Another root did not sign it, and a root is nobody's issuing CA.
+    for (root_der, issuing_der) in [
+        (other.certificate_der(), issuing.certificate_der()),
+        (root.certificate_der(), root.certificate_der()),
+        (root.certificate_der(), other.certificate_der()),
+    ] {
+        assert!(matches!(
+            yca_core::issuing_ca_belongs(root_der, issuing_der),
+            Err(Error::Store(_))
+        ));
+    }
+}
+
+#[test]
 fn a_folder_with_the_root_alone_signs_with_it() {
     // The whole authority on one YubiKey: no issuing CA, so the root is
     // what signs from day to day.

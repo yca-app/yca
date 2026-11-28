@@ -411,6 +411,102 @@ fn what_needs_a_signature_is_handed_to_the_window() {
 }
 
 #[test]
+fn a_new_workspace_is_the_persons_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+
+    // The window: shows what comes, says no the first time and yes the
+    // second. It is a stand-in and starts nothing.
+    let window = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for end in [
+            json!({ "state": "declined" }),
+            json!({ "state": "done", "result": { "workspace": "as asked" } }),
+        ] {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let mut stream = stream;
+            writeln!(stream, r#"{{"state":"shown"}}"#).unwrap();
+            writeln!(stream, "{end}").unwrap();
+            seen.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        seen
+    });
+
+    let mut agent = Agent::start(&socket);
+    agent.ask(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "Test Agent" } }),
+    );
+    // A folder that is no workspace: starting one there makes a folder on
+    // the person's disk, in a place the agent chose. The server does not
+    // do that. It does not so much as look at the YubiKeys: the window
+    // does, to show the person what the workspace would start from.
+    let new = dir.path().join("a new workspace");
+    let folder = new.to_str().unwrap().to_owned();
+    let (failed, said) = agent.call(
+        "adopt_workspace",
+        json!({ "workspace": folder, "root_device": 4_000_000_001_u32 }),
+    );
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "declined");
+    assert!(!new.exists());
+
+    let (failed, said) = agent.call("adopt_workspace", json!({ "workspace": folder }));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done");
+    // Whatever was started, the window started it.
+    assert!(!new.exists());
+
+    // The window was told who asks, where the workspace is to go, and
+    // which YubiKeys were named.
+    let seen = window.join().unwrap();
+    assert_eq!(seen[0]["from"], "Test Agent");
+    assert_eq!(seen[0]["workspace"], folder.as_str());
+    assert_eq!(
+        seen[0]["ask"],
+        json!({ "kind": "adopt", "rootDevice": 4_000_000_001_u32, "issuingDevice": null })
+    );
+    assert_eq!(
+        seen[1]["ask"],
+        json!({ "kind": "adopt", "rootDevice": null, "issuingDevice": null })
+    );
+
+    // A folder that holds something is not put to the person at all: a
+    // workspace started there would write its files over what is in it.
+    let notes = dir.path().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("README.txt"), "mine").unwrap();
+    let (failed, said) = agent.call("adopt_workspace", json!({ "workspace": notes }));
+    assert!(
+        failed && said.as_str().unwrap().contains("is not empty"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(notes.join("README.txt")).unwrap(),
+        "mine"
+    );
+    assert!(!notes.join("ca.toml").exists());
+}
+
+#[test]
+fn without_the_app_no_workspace_is_started() {
+    // The person is not there to be asked: the agent is told so, and no
+    // folder is made.
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(&dir.path().join("no-app.sock"));
+    let new = dir.path().join("a new workspace");
+    let (failed, said) = agent.call("adopt_workspace", json!({ "workspace": new }));
+    assert!(failed, "{said}");
+    assert!(said.as_str().unwrap().contains("not running"), "{said}");
+    assert!(!new.exists());
+}
+
+#[test]
 fn a_person_who_takes_their_time_is_waited_for() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace");

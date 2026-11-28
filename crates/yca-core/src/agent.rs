@@ -8,7 +8,8 @@
 //! program at all. It is handed to the app, which shows its own dialog
 //! with what is asked and who asks; the person checks it, types the PIN
 //! and touches the key, and the program is told how it went. The same goes
-//! for what destroys something.
+//! for what destroys something, and for a workspace started in a folder
+//! the program names.
 //!
 //! The app listens on a socket in its own folder, which only its user can
 //! reach. One line of JSON asks; lines of JSON answer: that the request
@@ -135,6 +136,20 @@ pub enum Ask {
     Setup {
         #[serde(default)]
         issuing: bool,
+    },
+    /// A workspace started from the CAs on the connected YubiKeys, in the
+    /// folder the request names, which holds no workspace yet. Nothing is
+    /// signed and no PIN is asked for. It is the person's all the same:
+    /// a folder is made on their disk and written to, and where that is
+    /// was chosen by a program.
+    Adopt {
+        /// The YubiKey with the root CA, where more than one holds a root.
+        #[serde(default)]
+        root_device: Option<u32>,
+        /// The YubiKey with the issuing CA to take along, where it is not
+        /// to be the one of this root that is found connected.
+        #[serde(default)]
+        issuing_device: Option<u32>,
     },
 }
 

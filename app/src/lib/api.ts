@@ -1088,7 +1088,9 @@ const sample = {
   // something to say in the preview.
   checkNames: async (profile: Profile, names: string[]): Promise<void> => {
     const server = profile === "tls-server" || profile === "ipsec-gateway";
-    const wrong = names.find((name) => server && /[:/@\s]/.test(name) && !name.includes("::"));
+    // An IPv6 address has colons and is a name a server can have.
+    const ipv6 = (name: string) => name.includes(":") && /^[0-9a-f:.]+$/i.test(name);
+    const wrong = names.find((name) => server && /[:/@\s]/.test(name) && !ipv6(name));
     if (wrong !== undefined) {
       throw `"${wrong}" is not a host name or an IP address: write one such as nas.example.com, *.example.com or 192.168.1.20, without https://, a port or a path`;
     }

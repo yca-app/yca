@@ -274,6 +274,26 @@ pub(crate) fn common_name(name: &str) -> DistinguishedName {
 /// and nothing more: it may be written as its owner likes.
 fn fits(profile: LeafProfile, name: &str) -> Result<(), Error> {
     if profile.is_server() {
+        // Written as IPv6, an IPv4 address is sixteen bytes in the
+        // certificate, and a device reached at the address compares four.
+        if let Ok(IpAddr::V6(address)) = IpAddr::from_str(name)
+            && let Some(ipv4) = address.to_ipv4_mapped()
+        {
+            return Err(Error::InvalidRequest(format!(
+                "\"{name}\" is not matched by devices: write the address as {ipv4}"
+            )));
+        }
+        // Devices match a * only with two labels after it at least, so
+        // that it cannot stand for every name under a top-level domain.
+        if let Some(below) = name.strip_prefix("*.")
+            && !below.contains('.')
+            && host_name(below, false)
+        {
+            return Err(Error::InvalidRequest(format!(
+                "\"{name}\" is not matched by devices: a * needs two parts after it, such as \
+                 *.home.lan"
+            )));
+        }
         if IpAddr::from_str(name).is_ok() || host_name(name, true) {
             return Ok(());
         }
@@ -313,15 +333,15 @@ fn fits(profile: LeafProfile, name: &str) -> Result<(), Error> {
 /// letters, digits, hyphens and underscores, none longer than 63 and none
 /// beginning or ending with a hyphen, between dots, 253 at most in all.
 /// With `wildcard`, the first label may be `*`, for every name directly
-/// below the rest. A last label of digits alone is an IP address gone
-/// wrong, such as 192.168.1.300, not a name.
+/// below the two or more after it. A last label of digits alone is an IP
+/// address gone wrong, such as 192.168.1.300, not a name.
 fn host_name(name: &str, wildcard: bool) -> bool {
     if !name.is_ascii() || name.len() > 253 {
         return false;
     }
     let labels: Vec<&str> = name.split('.').collect();
     let (first, rest) = labels.split_first().expect("split gives one part at least");
-    let named_from = if wildcard && *first == "*" && !rest.is_empty() {
+    let named_from = if wildcard && *first == "*" && rest.len() >= 2 {
         rest
     } else {
         &labels[..]

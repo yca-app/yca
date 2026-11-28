@@ -656,12 +656,14 @@ fn a_server_is_named_by_host_names_and_addresses_alone() {
     for name in [
         "nas.example.com",
         "*.example.com",
+        "*.home.lan",
         "nas",
         "my_nas.lan",
         "a-b.example",
         "xn--bcher-kva.example",
         "192.168.1.20",
         "2001:db8::1",
+        "::1",
     ] {
         LeafRequest::tls_server([name]).unwrap_or_else(|e| panic!("{name}: {e}"));
         LeafRequest::ipsec_gateway([name]).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -708,6 +710,25 @@ fn a_server_is_named_by_host_names_and_addresses_alone() {
         other => panic!("taken: {other:?}"),
     };
     assert!(said.contains("xn--"), "{said}");
+    // Devices take a * over one label for no name at all, and an IPv4
+    // address written as IPv6 for another address than the one they
+    // reached. Both are told how to write it so that it matches.
+    for (name, told) in [
+        ("*.lan", "a * needs two parts after it"),
+        ("*.localhost", "a * needs two parts after it"),
+        ("::ffff:192.168.1.20", "write the address as 192.168.1.20"),
+        ("::FFFF:C0A8:0114", "write the address as 192.168.1.20"),
+    ] {
+        for refused in [
+            LeafRequest::tls_server([name]),
+            LeafRequest::ipsec_gateway([name]),
+        ] {
+            match refused {
+                Err(Error::InvalidRequest(said)) => assert!(said.contains(told), "{said}"),
+                other => panic!("{name} was taken: {other:?}"),
+            }
+        }
+    }
 }
 
 #[test]

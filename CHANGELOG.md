@@ -7,6 +7,7 @@ What changed in each release, written for the people who use the app. The format
 ### Changed
 
 - **The machine that signs a release can no longer publish one.** Until now it also drafted the release, and for that it was allowed to write to the repository. A third machine, which is given no secret, now drafts the release, and the one that holds the signing keys can only read the repository. Nothing that runs on the signing machine can publish a release, or change one that was published.
+- **A release is held to more before it goes out.** The disk image and the archive the app updates itself from must both hold the very app that was checked, file for file, and the archive nothing else. A release is built only from a commit on which the workflow Checks passed after it was pushed to main, and not where a tag of its version names another commit. A trial run keeps nothing that an installed app would take as an update, notarisation takes only the key for App Store Connect, whose password never goes on a command line, and the signature of an update is held to the form the app reads.
 
 ### Fixed
 

@@ -184,6 +184,17 @@ pub(crate) fn other(message: impl ToString) -> Failure {
     }
 }
 
+/// Whether a certificate for this purpose can hold these names. Asked by
+/// the window when the names are typed, so that the person hears of a
+/// name that will not do where they typed it, not after the PIN. The same
+/// is asked again of everything that is signed.
+#[tauri::command]
+pub fn check_names(profile: LeafProfile, names: Vec<String>) -> Result<(), String> {
+    LeafRequest::for_profile(profile, &names)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Issues a certificate with the CA on a connected YubiKey, enters it
 /// into the register and writes the files for where it is going.
 #[tauri::command]

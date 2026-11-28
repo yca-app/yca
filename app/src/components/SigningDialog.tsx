@@ -593,10 +593,21 @@ export function SigningDialog({
             className="flex flex-col gap-5"
             onSubmit={(event) => {
               event.preventDefault();
-              if (detailsOk && signerConnected) {
+              if (!detailsOk || !signerConnected) return;
+              void (async () => {
+                // A name that no certificate for this purpose can hold is
+                // said here, where it was typed, not after the PIN.
+                if (task.kind !== "renew") {
+                  try {
+                    await api.checkNames(profile, nameList);
+                  } catch (reason) {
+                    setError(String(reason));
+                    return;
+                  }
+                }
                 setError(null);
                 setStep("pin");
-              }
+              })();
             }}
           >
             {/* A renewal has nothing to fill in: same key, same names. */}

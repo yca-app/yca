@@ -652,6 +652,94 @@ fn a_name_with_a_character_that_cannot_be_seen_is_refused() {
 }
 
 #[test]
+fn a_server_is_named_by_host_names_and_addresses_alone() {
+    for name in [
+        "nas.example.com",
+        "*.example.com",
+        "nas",
+        "my_nas.lan",
+        "a-b.example",
+        "xn--bcher-kva.example",
+        "192.168.1.20",
+        "2001:db8::1",
+    ] {
+        LeafRequest::tls_server([name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        LeafRequest::ipsec_gateway([name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // What a person may well type, and a certificate cannot be matched
+    // by: a web address, a port, brackets, a network, an address with a
+    // number too large, an e-mail address, a space, hyphens at the ends,
+    // a wildcard anywhere but at the start, dots out of place, a label or
+    // a name too long.
+    let long_label = format!("{}.example", "a".repeat(64));
+    let long_name = format!("{}.example", vec!["a".repeat(60); 5].join("."));
+    for name in [
+        "https://nas.example",
+        "nas.example:8443",
+        "192.168.1.20:8443",
+        "[fd00::1]",
+        "192.168.1.0/24",
+        "192.168.1.300",
+        "alice@nas.example",
+        "nas example",
+        "-nas.example",
+        "nas-.example",
+        "*",
+        "*.*.example",
+        "foo.*.example",
+        "nas..example",
+        ".nas.example",
+        "nas.example.",
+        &long_label,
+        &long_name,
+    ] {
+        let said = match LeafRequest::tls_server(["fine.example", name]) {
+            Err(Error::InvalidRequest(said)) => said,
+            other => panic!("{name} was taken: {other:?}"),
+        };
+        assert!(
+            said.contains("is not a host name or an IP address"),
+            "{said}"
+        );
+    }
+    // A name with letters outside ASCII is told how it can be written.
+    let said = match LeafRequest::ipsec_gateway(["bücher.example"]) {
+        Err(Error::InvalidRequest(said)) => said,
+        other => panic!("taken: {other:?}"),
+    };
+    assert!(said.contains("xn--"), "{said}");
+}
+
+#[test]
+fn a_vpn_client_with_an_at_sign_is_an_e_mail_address() {
+    for name in ["alice@example.com", "a.b+c@sub.example"] {
+        LeafRequest::ipsec_client(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    for name in [
+        "@example.com",
+        "alice@",
+        "a@b@example.com",
+        "alice@exa mple.com",
+        "alice smith@example.com",
+        "alice@*.example.com",
+        "jiří@example.com",
+    ] {
+        let said = match LeafRequest::ipsec_client(name) {
+            Err(Error::InvalidRequest(said)) => said,
+            other => panic!("{name} was taken: {other:?}"),
+        };
+        assert!(said.contains("not an e-mail address"), "{said}");
+    }
+    // Other names of clients are names, written as their owners like.
+    for name in ["alice", "Jiří Novák", "laptop of alice"] {
+        LeafRequest::ipsec_client(name).unwrap();
+        LeafRequest::tls_client(name).unwrap();
+    }
+    // A TLS client's name is never an e-mail address in the certificate.
+    LeafRequest::tls_client("a@b").unwrap();
+}
+
+#[test]
 fn an_expired_ca_issues_nothing() {
     let at = now();
     let (root, issuing) = two_tier(ec_key, at);

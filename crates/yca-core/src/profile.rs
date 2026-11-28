@@ -130,6 +130,12 @@ impl LeafRequest {
                 with_hidden_shown(name)
             )));
         }
+        // And each name is one that a certificate for this purpose can hold,
+        // settled before anything is signed: a device accepts a certificate
+        // by these names, and one it can never match is of no use to it.
+        for name in &names {
+            fits(profile, name)?;
+        }
         Ok(Self {
             profile,
             names,
@@ -258,6 +264,80 @@ pub(crate) fn common_name(name: &str) -> DistinguishedName {
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, name);
     dn
+}
+
+/// Whether a certificate for `profile` can hold `name`, and if not, why.
+///
+/// A server or a gateway is reached under host names and IP addresses,
+/// which go into the certificate as such. A VPN client's name with an @ in
+/// it goes in as an e-mail address. Any other name of a client is a name
+/// and nothing more: it may be written as its owner likes.
+fn fits(profile: LeafProfile, name: &str) -> Result<(), Error> {
+    if profile.is_server() {
+        if IpAddr::from_str(name).is_ok() || host_name(name, true) {
+            return Ok(());
+        }
+        return Err(Error::InvalidRequest(if name.is_ascii() {
+            format!(
+                "\"{name}\" is not a host name or an IP address: write one such as \
+                 nas.example.com, *.example.com or 192.168.1.20, without https://, a port or a \
+                 path"
+            )
+        } else {
+            format!(
+                "\"{name}\" has letters that a host name in a certificate cannot have; write an \
+                 international name in its xn-- form"
+            )
+        }));
+    }
+    if profile == LeafProfile::IpsecClient && name.contains('@') {
+        let fine = match name.split_once('@') {
+            Some((mailbox, host)) => {
+                !mailbox.is_empty()
+                    && mailbox.chars().all(|c| c.is_ascii_graphic() && c != '@')
+                    && host_name(host, false)
+            }
+            None => false,
+        };
+        if !fine {
+            return Err(Error::InvalidRequest(format!(
+                "\"{name}\" is not an e-mail address a certificate can hold: one @ with a host \
+                 name after it, such as alice@example.com"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `name` is a host name as a certificate holds one: labels of
+/// letters, digits, hyphens and underscores, none longer than 63 and none
+/// beginning or ending with a hyphen, between dots, 253 at most in all.
+/// With `wildcard`, the first label may be `*`, for every name directly
+/// below the rest. A last label of digits alone is an IP address gone
+/// wrong, such as 192.168.1.300, not a name.
+fn host_name(name: &str, wildcard: bool) -> bool {
+    if !name.is_ascii() || name.len() > 253 {
+        return false;
+    }
+    let labels: Vec<&str> = name.split('.').collect();
+    let (first, rest) = labels.split_first().expect("split gives one part at least");
+    let named_from = if wildcard && *first == "*" && !rest.is_empty() {
+        rest
+    } else {
+        &labels[..]
+    };
+    let label_fits = |label: &&str| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    named_from.iter().all(label_fits)
+        && !labels
+            .last()
+            .is_some_and(|last| last.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn host_san(host: &str) -> Result<SanType, Error> {

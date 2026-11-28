@@ -586,6 +586,10 @@ export const api = {
     });
     return typeof picked === "string" ? picked : null;
   },
+  /** Whether a certificate for this purpose can hold these names; rejects
+   *  with why not. */
+  checkNames: (profile: Profile, names: string[]): Promise<void> =>
+    inApp ? invoke("check_names", { profile, names }) : sample.checkNames(profile, names),
   /** What a device's request asks for. Rejects if the file is no request. */
   readRequest: (path: string): Promise<{ names: string[] }> =>
     inApp ? invoke("read_request", { path }) : sample.readRequest(),
@@ -1048,6 +1052,15 @@ const sample = {
       if (entry.status === "valid" || entry.status === "expires-soon") entry.status = "revoked";
     }
     return sample.pki(path);
+  },
+  // Only the most common of what the app refuses, for the dialog to have
+  // something to say in the preview.
+  checkNames: async (profile: Profile, names: string[]): Promise<void> => {
+    const server = profile === "tls-server" || profile === "ipsec-gateway";
+    const wrong = names.find((name) => server && /[:/@\s]/.test(name) && !name.includes("::"));
+    if (wrong !== undefined) {
+      throw `"${wrong}" is not a host name or an IP address: write one such as nas.example.com, *.example.com or 192.168.1.20, without https://, a port or a path`;
+    }
   },
   readRequest: async (): Promise<{ names: string[] }> => ({
     names: ["switch.home.example", "192.168.1.30"],

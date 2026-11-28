@@ -139,6 +139,7 @@ pub fn run() {
             adopt::adoption_keys,
             adopt::adopt_issuing,
             issue::issue_certificate,
+            issue::check_names,
             manage::reissue_certificate,
             manage::read_request,
             manage::sign_request,

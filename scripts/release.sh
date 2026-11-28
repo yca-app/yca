@@ -107,6 +107,13 @@ parts="$root/target/release-parts"
 out="$root/target/$target/release/bundle"
 files="$root/target/release-files"
 
+# A run that does not get to the end leaves no release behind: the files
+# of an earlier run go before anything is checked, and those of this run
+# are put in place only once every check has passed.
+if [ "$signed" = yes ]; then
+    rm -rf "$files" "$parts/release-notes.md"
+fi
+
 # The name of the app, which the bundler gives to what it makes of it.
 product=$(node -p 'require("./app/src-tauri/tauri.conf.json").productName')
 
@@ -485,13 +492,6 @@ finish() {
     echo "SHA-256 of the disk image: $sum"
     codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier)=" | sed 's/^/  /'
 }
-
-# A run that does not get to the end leaves no release behind. The files
-# of an earlier run go before any work starts, and those of this run are
-# put in place only once every check has passed.
-if [ "$signed" = yes ]; then
-    rm -rf "$files" "$parts/release-notes.md"
-fi
 
 case "$steps" in
 build) build ;;

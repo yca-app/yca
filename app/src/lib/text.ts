@@ -223,6 +223,8 @@ export const t = {
     // touch: the PIN is then all that stands before the signature.
     checkSignNoTouch: "Check it before you sign: nothing is signed without your PIN.",
     checkDelete: "Check it before you agree.",
+    // A dialog it asked for went with the workspace it was about.
+    workspaceClosed: "The workspace was closed before the request was answered.",
     noWorkspace: "No workspace is open in the window; name the workspace folder.",
     noCertificate: (serial: string) =>
       `The workspace has no certificate with the serial number ${serial}, or more than one that begins with it.`,

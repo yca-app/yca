@@ -176,10 +176,24 @@ export default function App() {
     if (meant.current === changed.path) setPki(changed);
   }, []);
 
+  // The system's own dialog for a folder is up. The person is in the
+  // middle of something there, which the window would not know otherwise:
+  // a request from an agent waits until it is answered.
+  const [choosing, setChoosing] = useState(false);
+  const whileChoosing = useCallback(async <T,>(pick: () => Promise<T>): Promise<T> => {
+    setChoosing(true);
+    claim();
+    try {
+      return await pick();
+    } finally {
+      setChoosing(false);
+    }
+  }, []);
+
   const pickFolder = useCallback(async () => {
-    const path = await api.pickFolder();
+    const path = await whileChoosing(() => api.pickFolder());
     if (path) await openFolder(path);
-  }, [openFolder]);
+  }, [openFolder, whileChoosing]);
 
   // Takes a freshly started or extended PKI as the open one.
   const adopted = useCallback((result: Pki) => {
@@ -191,7 +205,7 @@ export default function App() {
 
   const startFromKeys = useCallback(
     async (name: string) => {
-      const path = await api.pickNewFolder(t.adoptWhere, name);
+      const path = await whileChoosing(() => api.pickNewFolder(t.adoptWhere, name));
       if (!path) return;
       // The window is on its way to this folder from here on. Looking at
       // the YubiKeys may take a while, and if another workspace is opened
@@ -206,7 +220,7 @@ export default function App() {
         setError(`${t.couldNotAdopt}: ${String(reason)}`);
       }
     },
-    [adopted],
+    [adopted, whileChoosing],
   );
 
   // The issuing CA that the sidebar offered, by the serial number of its
@@ -274,6 +288,24 @@ export default function App() {
     );
     return () => window.clearTimeout(timer);
   }, [pki, lookAgain]);
+
+  // A workspace that closes, because its folder went or the folder picked
+  // was none, takes the dialogs that belong to it along. They are put away,
+  // so that none stands in the way unseen and comes back over the next
+  // workspace; a program that asked for one, and waits for the person, is
+  // told. One that is signing already hears how it ended.
+  useEffect(() => {
+    if (pki !== null) return;
+    if (signing && progress === "filling") {
+      task.asked?.answer({ state: "failed", message: t.agent.workspaceClosed });
+    }
+    setSigning(false);
+    setAdding(false);
+    setMovingOpen(false);
+    setRepackOpen(false);
+    setTrusting(false);
+    // Only when the workspace goes, not whenever a dialog changes.
+  }, [pki]);
 
   // Another program may change the workspace: the command line, or an
   // agent working through it. The window asks every second whether anything
@@ -455,6 +487,8 @@ export default function App() {
     creating ||
     adding ||
     confirming ||
+    picking ||
+    choosing ||
     keyOpen ||
     movingOpen ||
     repackOpen ||

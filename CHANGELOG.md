@@ -47,6 +47,7 @@ What changed in each release, written for the people who use the app. The format
 - **`yca --json` answers wrong arguments with a JSON document too.** An unknown option, a wrong value or a missing `--store` was said on standard error, and a script that reads standard output found nothing there. It now finds a document that says what was wrong. `--help` and `--version` still answer in text.
 - **`yca list` calls what a revoked issuing CA signed revoked.** After the root CA had revoked an issuing CA that was replaced, `yca list` still called the certificates it had signed valid, while `yca --json list` and the window called them revoked. Both now say revoked, and so does the column of the signing CA.
 - **`yca init-issuing --store` names the command that finishes a replacement.** Where the new issuing CA was made on its YubiKey but could not be entered in place of the old one, the error advised `yca adopt`, which does not replace an issuing CA. It now names `yca adopt --replace-issuing` with the YubiKey to take it from, and `yca revoke-ca` where the old CA was to be revoked.
+- **The switch that lets the app look for a new version says when it looks.** It said "when the app starts", and the app also looks while it stays open, at most once a day. It now says so, and so does the README.
 
 ## 1.0.2 (2026-11-28)
 

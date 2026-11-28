@@ -85,7 +85,7 @@ Download the disk image from the [latest release](https://github.com/yca-app/yca
 
 ## Updates
 
-The app looks for a newer release when it starts, at most once a day, and says so in its window when there is one. Nothing is downloaded until you say so. Update… shows what changed, and Install and restart downloads the new version, checks it against a key built into the app, puts it in place of the old one and starts it. Check for Updates… in the app's menu looks at once. The same dialog has the switch that stops the app from looking by itself.
+The app looks for a newer release by itself, at most once a day, when it starts and while it stays open, and says so in its window when there is one. Nothing is downloaded until you say so. Update… shows what changed, and Install and restart downloads the new version, checks it against a key built into the app, puts it in place of the old one and starts it. Check for Updates… in the app's menu looks at once. The same dialog has the switch that stops the app from looking by itself.
 
 Looking is one request to GitHub, where the releases are, for the description of the latest one. Nothing about you, your workspace or your YubiKeys is sent. An app you built yourself does not look, and cannot update itself.
 

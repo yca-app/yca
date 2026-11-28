@@ -777,8 +777,9 @@ export const t = {
     couldNotCheck: "Cannot check for a new version.",
     couldNotInstall: "The new version could not be installed. The app is as it was.",
     // The one setting: whether the app looks by itself.
-    auto: "Look for a new version when the app starts",
-    autoHint: "At most once a day. It asks GitHub for the latest release.",
+    auto: "Look for a new version by itself",
+    // One line under the switch.
+    autoHint: "At most once a day, also while the app is open. It asks GitHub.",
   },
   failure: {
     wrongPin: (left: number) =>

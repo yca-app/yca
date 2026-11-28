@@ -197,8 +197,9 @@ type Phase =
  * updater, and then there is neither a line nor a dialog, and nothing is
  * asked of anybody.
  *
- * The app looks by itself when it starts, at most once a day, unless that
- * was turned off; all that comes of it is a line in the window. Nothing is
+ * The app looks by itself at most once a day, when it starts and while it
+ * stays open, unless that was turned off; all that comes of it is a line in
+ * the window. Nothing is
  * downloaded before the person has opened the dialog and said so, and the
  * dialog never comes up over something they are in the middle of.
  *

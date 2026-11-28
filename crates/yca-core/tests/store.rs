@@ -2787,12 +2787,28 @@ fn an_issuing_ca_that_was_replaced_is_not_put_back() {
             .set_issuing(pki.issuing.certificate_der(), ISSUING_KEY),
         Err(Error::Store(_))
     ));
+    // Nor does a new certificate for its key make it current again. The
+    // key was given up, maybe because its YubiKey was lost, and its
+    // certificates are counted among those of the CA that was replaced.
+    let same_key = KeyPair::try_from(pki.issuing.key().serialize_der()).unwrap();
+    let again = pki
+        .root
+        .create_issuing("Test Issuing CA", same_key, at)
+        .unwrap();
+    assert!(matches!(
+        pki.store.set_issuing(again.certificate_der(), ISSUING_KEY),
+        Err(Error::Store(why)) if why.contains("replaced in this workspace before")
+    ));
     // The more so once the root has revoked it.
     pki.store.revoke_retired(&first, at).unwrap();
     assert!(matches!(
         pki.store
             .set_issuing(pki.issuing.certificate_der(), ISSUING_KEY),
         Err(Error::Store(_))
+    ));
+    assert!(matches!(
+        pki.store.set_issuing(again.certificate_der(), ISSUING_KEY),
+        Err(Error::Store(why)) if why.contains("revoked by the root CA")
     ));
 
     let reopened = Store::open(pki.store.dir()).unwrap();
@@ -2821,6 +2837,210 @@ fn the_same_issuing_ca_found_on_another_yubikey_goes_on_counting_its_lists() {
     assert!(pki.store.retired().is_empty());
     assert_eq!(pki.store.ca(CaRole::Issuing).unwrap().yubikey, 3003);
     assert_eq!(pki.store.next_crl_number(CaRole::Issuing).unwrap(), 2);
+}
+
+#[test]
+fn a_new_certificate_for_the_key_of_the_issuing_ca_is_that_ca_still() {
+    // Another tool renewed the certificate of the issuing CA for the key
+    // it has, under the same name. Taken over, it is the same CA: nothing
+    // is replaced, what it signed stays its own and can be revoked, and
+    // its lists go on counting.
+    let mut pki = pki();
+    let at = now();
+    let of_it = issue_into(&mut pki, "nas.home.example", None);
+    let list = pki.issuing.revocation_list(&[], 1, at).unwrap();
+    pki.store.save_crl(CaRole::Issuing, &list).unwrap();
+
+    let same_key = KeyPair::try_from(pki.issuing.key().serialize_der()).unwrap();
+    let renewed = pki
+        .root
+        .create_issuing("Test Issuing CA", same_key, at)
+        .unwrap();
+    assert_ne!(renewed.certificate_der(), pki.issuing.certificate_der());
+    pki.store
+        .set_issuing(renewed.certificate_der(), ISSUING_KEY)
+        .unwrap();
+    assert!(pki.store.retired().is_empty());
+    assert_eq!(
+        pki.store.ca_certificate_der(CaRole::Issuing).unwrap(),
+        renewed.certificate_der()
+    );
+    let record = pki.store.find(&of_it).unwrap();
+    assert!(pki.store.retired_issuer(record).is_none());
+    pki.store.revoke(&of_it, at).unwrap();
+    let listed: Vec<_> = pki
+        .store
+        .revoked(CaRole::Issuing, at)
+        .into_iter()
+        .map(|entry| entry.serial)
+        .collect();
+    assert_eq!(listed, vec![of_it]);
+    assert_eq!(pki.store.next_crl_number(CaRole::Issuing).unwrap(), 2);
+
+    // Under another name the same key is not taken: devices find a CA by
+    // its name, and what it signed under the old one would lose its chain.
+    let same_key = KeyPair::try_from(pki.issuing.key().serialize_der()).unwrap();
+    let renamed = pki
+        .root
+        .create_issuing("Renamed Issuing CA", same_key, at)
+        .unwrap();
+    assert!(matches!(
+        pki.store.set_issuing(renamed.certificate_der(), ISSUING_KEY),
+        Err(Error::Store(why)) if why.contains("under another name")
+    ));
+    assert_eq!(
+        pki.store.ca_certificate_der(CaRole::Issuing).unwrap(),
+        renewed.certificate_der()
+    );
+}
+
+/// An issuing CA as another tool may make it: with no subject key
+/// identifier in its certificate. rcgen gives one to every CA it makes, so
+/// this certificate says that it is a CA by an extension of its own.
+fn issuing_ca_without_identifier(root: &Authority<KeyPair>, name: &str) -> Authority<KeyPair> {
+    use x509_parser::extensions::ParsedExtension;
+
+    let key = key();
+    let mut params = rcgen::CertificateParams::default();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, name);
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    // Basic constraints: a CA, with no CA below it.
+    let mut constraints = rcgen::CustomExtension::from_oid_content(
+        &[2, 5, 29, 19],
+        vec![0x30, 0x06, 0x01, 0x01, 0xff, 0x02, 0x01, 0x00],
+    );
+    constraints.set_criticality(true);
+    params.custom_extensions = vec![constraints];
+    params.use_authority_key_identifier_extension = true;
+    params.not_before = now() - Duration::minutes(5);
+    params.not_after = root.not_after();
+    let signer =
+        rcgen::Issuer::from_ca_cert_der(&root.certificate_der().to_vec().into(), root.key())
+            .unwrap();
+    let der = params.signed_by(&key, &signer).unwrap().der().to_vec();
+    assert!(!parse(&der).iter_extensions().any(|extension| matches!(
+        extension.parsed_extension(),
+        ParsedExtension::SubjectKeyIdentifier(_)
+    )));
+    Authority::load(&der, key).unwrap()
+}
+
+#[test]
+fn issuing_cas_without_a_key_identifier_keep_their_certificates_apart() {
+    // Two issuing CAs from another tool, neither of which names a key
+    // identifier, one after the other, and then one of yca's. Each keeps
+    // what it signed apart from what the CAs after it signed, and its own
+    // certificate on file.
+    let at = now();
+    let root = Authority::create_root("Test Root CA", key(), at).unwrap();
+    let first = issuing_ca_without_identifier(&root, "First Issuing CA");
+    let second = issuing_ca_without_identifier(&root, "Second Issuing CA");
+    let third = root.create_issuing("Third Issuing CA", key(), at).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut store =
+        Store::create(dir.path().join("pki"), root.certificate_der(), ROOT_KEY).unwrap();
+    let request = LeafRequest::tls_client("laptop").unwrap();
+    let issue = |store: &mut Store, ca: &Authority<KeyPair>| {
+        let issued = ca.issue(&request, &key(), at).unwrap();
+        store
+            .record(&issued, &request, CaRole::Issuing, None, at)
+            .unwrap()
+            .serial
+            .clone()
+    };
+
+    store.set_issuing(first.certificate_der(), 2001).unwrap();
+    let of_first = issue(&mut store, &first);
+    assert!(store.find(&of_first).unwrap().issuer_key_id.is_some());
+
+    store.set_issuing(second.certificate_der(), 2002).unwrap();
+    let of_second = issue(&mut store, &second);
+    let signer = |store: &Store, serial: &str| {
+        store
+            .retired_issuer(store.find(serial).unwrap())
+            .map(|ca| ca.subject.clone())
+    };
+    assert_eq!(
+        signer(&store, &of_first).as_deref(),
+        Some("CN=First Issuing CA")
+    );
+    assert_eq!(signer(&store, &of_second), None);
+    // The second cannot revoke what the first signed, and its list names
+    // what it revoked itself and nothing else.
+    assert!(matches!(store.revoke(&of_first, at), Err(Error::Store(_))));
+    store.revoke(&of_second, at).unwrap();
+    let listed = |store: &Store| -> Vec<String> {
+        store
+            .revoked(CaRole::Issuing, at)
+            .into_iter()
+            .map(|entry| entry.serial)
+            .collect()
+    };
+    assert_eq!(listed(&store), vec![of_second.clone()]);
+
+    store.set_issuing(third.certificate_der(), 2003).unwrap();
+    assert_eq!(
+        signer(&store, &of_second).as_deref(),
+        Some("CN=Second Issuing CA")
+    );
+    assert!(listed(&store).is_empty());
+    // Both replaced CAs are on file, each in a file of its own, and each
+    // certificate is written with the CA that signed it.
+    let kept = fs::read_dir(store.dir().join("retired"))
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().extension() == Some("pem".as_ref()))
+        .count();
+    assert_eq!(kept, 2);
+    let mut store = Store::open(store.dir()).unwrap();
+    for (serial, ca) in [(&of_first, &first), (&of_second, &second)] {
+        let written = store
+            .repackage(serial, repack(ExportForm::Separate))
+            .unwrap();
+        let intermediate = written
+            .files
+            .iter()
+            .find(|file| file.name == "intermediate-ca.crt")
+            .unwrap();
+        assert_eq!(intermediate.contents, ca.certificate_pem().into_bytes());
+    }
+}
+
+#[test]
+fn certificates_whose_entries_do_not_name_their_ca_go_with_it_when_it_is_replaced() {
+    // As in a register from before every entry named the CA that signed
+    // it. Once that CA is replaced, they are not the new CA's to revoke.
+    let mut pki = pki();
+    let at = now();
+    let of_old = issue_into(&mut pki, "nas.home.example", None);
+    let index_file = pki.store.dir().join("index.toml");
+    let index = fs::read_to_string(&index_file).unwrap();
+    let unnamed: String = index
+        .lines()
+        .filter(|line| !line.starts_with("issuer_key_id"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&index_file, unnamed).unwrap();
+    let mut store = Store::open(pki.store.dir()).unwrap();
+    assert!(store.find(&of_old).unwrap().issuer_key_id.is_none());
+
+    let second = pki
+        .root
+        .create_issuing("Second Issuing CA", key(), at)
+        .unwrap();
+    store.set_issuing(second.certificate_der(), 2002).unwrap();
+    let record = store.find(&of_old).unwrap();
+    assert_eq!(
+        store.retired_issuer(record).map(|ca| ca.subject.as_str()),
+        Some("CN=Test Issuing CA")
+    );
+    assert!(matches!(store.revoke(&of_old, at), Err(Error::Store(_))));
+    assert!(store.revoked(CaRole::Issuing, at).is_empty());
 }
 
 #[test]

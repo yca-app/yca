@@ -173,7 +173,9 @@ pub struct RetiredCa {
     /// Serial number of its certificate, in lowercase hexadecimal.
     pub serial: String,
     /// Key identifier of its certificate, which the register entries of
-    /// the certificates it signed carry as `issuer_key_id`.
+    /// the certificates it signed carry as `issuer_key_id`. `None` for a
+    /// CA whose certificate names none and that an earlier version of yca
+    /// replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
     /// When its certificate expires.
@@ -254,7 +256,7 @@ pub struct Record {
     pub replaces: Option<String>,
     /// Key identifier of the CA certificate that signed it. Tells the
     /// certificates of the current issuing CA from those of one it
-    /// replaced.
+    /// replaced. `None` in an entry from before every entry named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer_key_id: Option<String>,
     /// The group its owner sorted it into, if any: a customer, a site,
@@ -679,10 +681,17 @@ impl Store {
     /// Adds or replaces the issuing CA. Its certificate must be signed by
     /// this PKI's root.
     ///
-    /// An issuing CA that this workspace replaced is not put back. If the
-    /// root revoked it, devices refuse what it signs. If not, it would be
-    /// current and replaced at once, and its certificates could then be
-    /// neither told from the old ones nor revoked.
+    /// A CA is its key. A new certificate for the key of the issuing CA
+    /// the workspace has, as when another tool renewed it, is that CA
+    /// still: it replaces nothing, and what the CA signed stays its own.
+    /// Under another name it is refused, since devices find a CA by its
+    /// name.
+    ///
+    /// An issuing CA that this workspace replaced is not put back, with
+    /// its old certificate or a new one for its key. If the root revoked
+    /// it, devices refuse what it signs. If not, it would be current and
+    /// replaced at once, and its certificates could then be neither told
+    /// from the old ones nor revoked.
     pub fn set_issuing(&mut self, certificate_der: &[u8], yubikey: u32) -> Result<(), Error> {
         self.put_issuing(certificate_der, yubikey, None).map(|_| ())
     }
@@ -730,8 +739,7 @@ impl Store {
             }
         }
         let issuing = parse(certificate_der)?;
-        let serial = serial_number(&issuing);
-        if let Some(before) = self.meta.retired.iter().find(|ca| ca.serial == serial) {
+        if let Some(before) = self.replaced_one(&issuing) {
             return Err(Error::Store(
                 match before.revoked_at {
                     Some(_) => {
@@ -752,58 +760,27 @@ impl Store {
         // A replaced issuing CA stays on file: the certificates it issued
         // remain valid and still need it in their chain.
         let mut replaced = None;
-        if self.meta.issuing.is_some() {
+        // The same CA again, with the same certificate, as when it is
+        // found on another YubiKey, or with a new one for its key, goes on
+        // counting its revocation lists where it was.
+        let mut lists_so_far = 0;
+        if let Some(counted) = self.meta.issuing.as_ref().map(|current| current.crl_number) {
             let previous_der = self.ca_certificate_der(CaRole::Issuing)?;
-            if previous_der != certificate_der {
-                let previous = parse(&previous_der)?;
-                let dir = self.dir.join(RETIRED_DIR);
-                fs::create_dir_all(&dir).map_err(|e| io_error(&dir, e))?;
-                let key_id = key_identifier(&previous);
-                let name = key_id.as_deref().unwrap_or("unidentified");
-                self.write(
-                    &format!("{RETIRED_DIR}/issuing-{name}.pem"),
-                    &encode_pem(&previous_der),
-                )?;
-                // Its last revocation list goes with it. Left where it was,
-                // it would be taken for the new CA's, and handed to devices
-                // that need a list of the new one.
-                for form in ["crl.pem", "crl"] {
-                    let list = self.dir.join(CRL_DIR).join(format!("issuing.{form}"));
-                    if list.is_file() {
-                        let kept = dir.join(format!("issuing-{name}.{form}"));
-                        fs::rename(&list, &kept).map_err(|e| io_error(&list, e))?;
-                    }
+            let previous = parse(&previous_der)?;
+            if previous.public_key().raw == issuing.public_key().raw {
+                if previous.subject().as_raw() != issuing.subject().as_raw() {
+                    return Err(Error::Store(
+                        "this certificate is for the key of the issuing CA of this workspace, \
+                         under another name. yca does not rename a CA: what the CA signed \
+                         under its old name would lose its chain"
+                            .to_owned(),
+                    ));
                 }
-                let serial = serial_number(&previous);
-                if !self.meta.retired.iter().any(|ca| ca.serial == serial) {
-                    self.meta.retired.push(RetiredCa {
-                        subject: previous.subject().to_string(),
-                        serial: serial.clone(),
-                        key_id,
-                        not_after: previous.validity().not_after.to_datetime(),
-                        revoked_at: None,
-                    });
-                }
-                replaced = self
-                    .meta
-                    .retired
-                    .iter()
-                    .find(|ca| ca.serial == serial)
-                    .cloned();
+                lists_so_far = counted;
+            } else {
+                replaced = Some(self.retire(&previous, &previous_der)?);
             }
         }
-
-        // The same certificate again, as when it is found on another
-        // YubiKey, goes on counting its revocation lists where it was.
-        let lists_so_far = self
-            .meta
-            .issuing
-            .as_ref()
-            .filter(|_| {
-                self.ca_certificate_der(CaRole::Issuing)
-                    .is_ok_and(|current| current == certificate_der)
-            })
-            .map_or(0, |current| current.crl_number);
         self.meta.issuing = Some(CaEntry {
             crl_number: lists_so_far,
             ..ca_entry(&issuing, yubikey)
@@ -824,6 +801,102 @@ impl Store {
             self.write_toml(META_FILE, &self.meta)?;
         }
         Ok(replaced)
+    }
+
+    /// Moves the issuing CA the workspace has among those that were
+    /// replaced, for another CA that takes its place: its certificate and
+    /// its last revocation list go to `retired/`, and it is entered among
+    /// the replaced CAs. The list of CAs that says so is left for the
+    /// caller to write. Done again after it was stopped halfway, it
+    /// finishes what is left.
+    fn retire(
+        &mut self,
+        previous: &X509Certificate<'_>,
+        previous_der: &[u8],
+    ) -> Result<RetiredCa, Error> {
+        let dir = self.dir.join(RETIRED_DIR);
+        fs::create_dir_all(&dir).map_err(|e| io_error(&dir, e))?;
+        let key_id = key_identifier(previous);
+        self.write(
+            &format!("{RETIRED_DIR}/issuing-{key_id}.pem"),
+            &encode_pem(previous_der),
+        )?;
+        // Its last revocation list goes with it. Left where it was, it
+        // would be taken for the new CA's, and handed to devices that need
+        // a list of the new one.
+        for form in ["crl.pem", "crl"] {
+            let list = self.dir.join(CRL_DIR).join(format!("issuing.{form}"));
+            if list.is_file() {
+                let kept = dir.join(format!("issuing-{key_id}.{form}"));
+                fs::rename(&list, &kept).map_err(|e| io_error(&list, e))?;
+            }
+        }
+        // An entry from before every entry named the CA that signed it
+        // would be counted as the new CA's from here on, which never signed
+        // it. The register's copy of its certificate says whether this CA
+        // did, and the entry says so now.
+        let unnamed: Vec<usize> = self
+            .index
+            .certificates
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                record.issued_by == CaRole::Issuing && named(&record.issuer_key_id).is_none()
+            })
+            .filter(|(_, record)| {
+                read_pem(&self.register_copy(&record.serial)).is_ok_and(|der| {
+                    parse(&der).is_ok_and(|certificate| {
+                        certificate
+                            .verify_signature(Some(previous.public_key()))
+                            .is_ok()
+                    })
+                })
+            })
+            .map(|(at, _)| at)
+            .collect();
+        if !unnamed.is_empty() {
+            for at in unnamed {
+                self.index.certificates[at].issuer_key_id = Some(key_id.clone());
+            }
+            self.write_toml(INDEX_FILE, &self.index)?;
+        }
+
+        let serial = serial_number(previous);
+        match self.meta.retired.iter_mut().find(|ca| ca.serial == serial) {
+            // As an earlier version of yca left it when it was stopped
+            // halfway, perhaps with no key identifier for a CA whose
+            // certificate names none.
+            Some(entered) => {
+                entered.key_id.get_or_insert(key_id);
+                Ok(entered.clone())
+            }
+            None => {
+                let entered = RetiredCa {
+                    subject: previous.subject().to_string(),
+                    serial,
+                    key_id: Some(key_id),
+                    not_after: previous.validity().not_after.to_datetime(),
+                    revoked_at: None,
+                };
+                self.meta.retired.push(entered.clone());
+                Ok(entered)
+            }
+        }
+    }
+
+    /// The replaced issuing CA that a certificate is for: one with its
+    /// serial number, or one with its key, under the certificate it had or
+    /// under a new one.
+    fn replaced_one(&self, certificate: &X509Certificate<'_>) -> Option<&RetiredCa> {
+        let serial = serial_number(certificate);
+        let key_id = key_identifier(certificate);
+        let key = certificate.public_key().raw;
+        self.meta.retired.iter().find(|ca| {
+            ca.serial == serial
+                || ca.key_id.as_deref() == Some(key_id.as_str())
+                || read_pem(&self.retired_file(ca))
+                    .is_ok_and(|der| parse(&der).is_ok_and(|kept| kept.public_key().raw == key))
+        })
     }
 
     /// Keeps a YubiKey's proof that the CA key was generated inside it.
@@ -914,12 +987,12 @@ impl Store {
     /// The replaced issuing CA that signed a certificate, if one did. Such
     /// a certificate cannot be revoked on its own any more.
     pub fn retired_issuer(&self, record: &Record) -> Option<&RetiredCa> {
-        let issuer = record.issuer_key_id.as_ref()?;
+        let issuer = named(&record.issuer_key_id)?;
         self.meta
             .retired
             .iter()
             .filter(|_| record.issued_by == CaRole::Issuing)
-            .find(|ca| ca.key_id.as_ref() == Some(issuer))
+            .find(|ca| ca.key_id.as_deref() == Some(issuer))
     }
 
     /// Marks a replaced issuing CA as revoked, for when its YubiKey may be
@@ -1618,7 +1691,7 @@ impl Store {
         let _held = self.hold()?;
         let ca_der = self.ca_certificate_der(issued_by)?;
         let ca = parse(&ca_der)?;
-        let issuer_key_id = key_identifier(&ca);
+        let issuer_key_id = Some(key_identifier(&ca));
         let certificate = parse(issued.der())?;
         if certificate.verify_signature(Some(ca.public_key())).is_err() {
             return Err(Error::Store(format!(
@@ -1872,7 +1945,7 @@ impl Store {
         let current = self
             .ca_certificate_der(role)
             .ok()
-            .and_then(|der| parse(&der).ok().and_then(|ca| key_identifier(&ca)));
+            .and_then(|der| parse(&der).ok().map(|ca| key_identifier(&ca)));
         let in_register = self.index.certificates.iter().filter_map(|record| {
             Some((
                 &record.serial,
@@ -1896,7 +1969,9 @@ impl Store {
             .filter(|(_, issued_by, not_after, ..)| *issued_by == role && now < *not_after)
             // Entries written before the identifier was recorded count as
             // the current CA's.
-            .filter(|(.., issuer)| issuer.is_none() || **issuer == current)
+            .filter(|(.., issuer)| {
+                named(issuer).is_none_or(|issuer| Some(issuer) == current.as_deref())
+            })
             .map(|(serial, _, _, revoked_at, _)| Revoked {
                 serial: serial.clone(),
                 revoked_at,
@@ -2275,20 +2350,40 @@ fn ca_entry(certificate: &X509Certificate<'_>, yubikey: u32) -> CaEntry {
     }
 }
 
-/// The subject key identifier of a certificate, in hexadecimal.
-fn key_identifier(certificate: &X509Certificate<'_>) -> Option<String> {
-    certificate
-        .iter_extensions()
-        .find_map(|extension| match extension.parsed_extension() {
-            ParsedExtension::SubjectKeyIdentifier(identifier) => Some(
-                identifier
-                    .0
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-            ),
-            _ => None,
-        })
+/// What tells the key of a CA from every other, in hexadecimal: the
+/// subject key identifier of its certificate, which the certificates the
+/// CA signs carry as their authority key identifier.
+///
+/// A certificate made by another tool may name none, or one that says
+/// nothing. Its key is then told by what rcgen puts into the certificates
+/// such a CA signs in its place: the first twenty bytes of the SHA-256 of
+/// the CA's public key. Without that, the workspace could not tell two such
+/// CAs apart, nor what one of them signed from what the CA after it signed.
+fn key_identifier(certificate: &X509Certificate<'_>) -> String {
+    let stated =
+        certificate
+            .iter_extensions()
+            .find_map(|extension| match extension.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(identifier) => Some(identifier.0),
+                _ => None,
+            });
+    let derived = sha2::Sha256::digest(certificate.public_key().raw);
+    let identifier = match stated {
+        // As long as the register can keep it: see `check_register`.
+        Some(stated) if (1..=64).contains(&stated.len()) => stated,
+        _ => &derived[..20],
+    };
+    identifier
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The key identifier of the CA that signed a certificate, as the entry of
+/// the certificate names it. An entry from before every entry named it
+/// names none, and an empty one names none either.
+fn named(issuer_key_id: &Option<String>) -> Option<&str> {
+    issuer_key_id.as_deref().filter(|id| !id.is_empty())
 }
 
 /// Bytes as pairs of capital hexadecimal digits with spaces between, the

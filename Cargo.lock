@@ -6529,6 +6529,7 @@ version = "1.0.2"
 dependencies = [
  "der",
  "getrandom 0.4.3",
+ "libc",
  "p12-keystore",
  "pcsc",
  "pem",

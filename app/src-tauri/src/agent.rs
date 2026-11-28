@@ -40,8 +40,11 @@ const LONGEST_LINE: usize = 64 * 1024;
 /// How many requests of one program may wait behind the one that is with
 /// the window.
 const MOST_WAITING: usize = 32;
-/// How many programs are listened to at the same time.
-const MOST_PROGRAMS: usize = 32;
+/// How many connections are listened to at the same time. `yca mcp` opens
+/// one for each request and keeps it for as long as the request is with
+/// the window or waits its turn, so this is how many requests can be open
+/// at once, of all programs together.
+const MOST_CONNECTIONS: usize = 128;
 /// How much of the name a program gives for itself is shown, in
 /// characters. It stands in a line of the dialog, above the buttons.
 const LONGEST_NAME: usize = 80;
@@ -152,21 +155,45 @@ pub(crate) fn listen(app: &AppHandle) {
 }
 
 /// Listens to the programs that connect, each for as long as it stays,
-/// and to no more of them at a time than [`MOST_PROGRAMS`]: one that
-/// comes on top of that finds the line closed and may come again.
+/// and to no more connections at a time than [`MOST_CONNECTIONS`]. One
+/// that comes on top of that is told why it is turned away, and may come
+/// again once others have ended.
 fn accept(listener: UnixListener, window: impl Window + Clone + Send + 'static) {
     let listened_to = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming().flatten() {
-        if listened_to.fetch_add(1, Ordering::AcqRel) >= MOST_PROGRAMS {
+    for mut stream in listener.incoming().flatten() {
+        if listened_to.fetch_add(1, Ordering::AcqRel) >= MOST_CONNECTIONS {
             listened_to.fetch_sub(1, Ordering::AcqRel);
+            // One short line, which the line takes without waiting for the
+            // program to read it; and not a moment longer if it does not.
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+            let _ = say(
+                &mut stream,
+                &Reply::Failed {
+                    message: format!(
+                        "the app has {MOST_CONNECTIONS} requests open already; try again when \
+                         some of them have ended"
+                    ),
+                },
+            );
             continue;
         }
+        let place = Place(listened_to.clone());
         let window = window.clone();
-        let listened_to = listened_to.clone();
         std::thread::spawn(move || {
+            // Given back however the conversation ends.
+            let _place = place;
             serve(&window, stream);
-            listened_to.fetch_sub(1, Ordering::AcqRel);
         });
+    }
+}
+
+/// A place among the connections that are listened to, given back when
+/// it is dropped.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -605,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn no_more_programs_are_listened_to_at_a_time_than_there_is_room_for() {
+    fn no_more_requests_are_open_at_a_time_than_there_is_room_for() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -615,24 +642,29 @@ mod tests {
 
         // As many as there is room for, each with a request of its own.
         let mut programs = Vec::new();
-        for number in 0..MOST_PROGRAMS {
+        for number in 0..MOST_CONNECTIONS {
             let mut program = UnixStream::connect(&path).unwrap();
             program
                 .write_all(request(&format!("p{number}")).as_bytes())
                 .unwrap();
             programs.push(program);
         }
-        stand.wait_for(MOST_PROGRAMS);
+        stand.wait_for(MOST_CONNECTIONS);
 
-        // One more finds the line closed, and its request is shown to nobody.
+        // One more is told why it is turned away, and its request is shown
+        // to nobody.
         let mut late = UnixStream::connect(&path).unwrap();
         let _ = late.write_all(request("late").as_bytes());
-        assert!(closed(&mut BufReader::new(late)));
+        let mut answers = BufReader::new(late);
+        assert!(
+            matches!(heard(&mut answers), Reply::Failed { message } if message.contains("requests open already"))
+        );
+        assert!(closed(&mut answers));
         assert!(!stand.log().contains(&"show late".to_owned()));
 
         // Once one of the others has gone, there is room again.
         drop(programs.pop());
-        stand.wait_for(MOST_PROGRAMS + 1);
+        stand.wait_for(MOST_CONNECTIONS + 1);
         let started = Instant::now();
         let mut again = 0;
         while !stand
@@ -645,7 +677,7 @@ mod tests {
                 "{:?}",
                 stand.log()
             );
-            // The room is given back a moment after the window was told.
+            // The place is given back a moment after the window was told.
             let mut program = UnixStream::connect(&path).unwrap();
             let _ = program.write_all(request(&format!("again{again}")).as_bytes());
             again += 1;

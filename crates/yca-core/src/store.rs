@@ -59,6 +59,7 @@ use x509_parser::revocation_list::CertificateRevocationList;
 use zeroize::Zeroizing;
 
 use crate::authority::{NO_CA_BELOW, allows_a_ca_below, encode_pem, signs_certificates};
+use crate::bounded::{LARGEST_WORKSPACE_FILE, Unread, read_ordinary_file};
 use crate::device::CaRole;
 use crate::export::{
     CERTIFICATE_FILE, ExportForm, ExportSource, FULLCHAIN_FILE, INTERMEDIATE_FILE, KEY_FILE,
@@ -852,7 +853,7 @@ impl Store {
             .map_or_else(|| "root CA".to_owned(), folder_name);
         let file = format!("{name}.crt");
         let path = self.dir.join(&file);
-        if fs::read(&path).ok().as_deref() != Some(der.as_slice()) {
+        if read_bytes(&path).ok().as_deref() != Some(der.as_slice()) {
             self.write_bytes(&file, &der)?;
         }
         Ok(path)
@@ -1194,7 +1195,7 @@ impl Store {
                 "the private key is inside the .p12 file, which takes its password".to_owned(),
             )
         })?;
-        let contents = fs::read(&sealed).map_err(|e| io_error(&sealed, e))?;
+        let contents = read_bytes(&sealed)?;
         key_from_p12(&contents, password).map(Some)
     }
 
@@ -1305,7 +1306,7 @@ impl Store {
         let p12 = match (form, opens) {
             (ExportForm::Pkcs12, Some(password)) => {
                 let sealed = folder.join(P12_FILE);
-                let contents = fs::read(&sealed).map_err(|e| io_error(&sealed, e))?;
+                let contents = read_bytes(&sealed)?;
                 Some((
                     Zeroizing::new(password.to_owned()),
                     p12_encryption(&contents),
@@ -2315,14 +2316,38 @@ fn require_ca(certificate: &X509Certificate<'_>) -> Result<(), Error> {
     }
 }
 
+/// Reads a file of the workspace. The workspace is a folder that other
+/// programs can write to, and one may have put a device or a pipe where a
+/// file is expected: such a thing is refused rather than read without
+/// end, or waited on.
+fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
+    read_ordinary_file(path, LARGEST_WORKSPACE_FILE).map_err(|why| match why {
+        Unread::NotAFile => Error::Store(format!(
+            "{} is not an ordinary file. Something other than yca put it there",
+            path.display()
+        )),
+        Unread::TooLarge => Error::Store(format!(
+            "{} is larger than a file of a workspace can be. Something other than yca put it \
+             there",
+            path.display()
+        )),
+        Unread::Io(e) => io_error(path, e),
+    })
+}
+
+fn read_text(path: &Path) -> Result<String, Error> {
+    String::from_utf8(read_bytes(path)?)
+        .map_err(|e| Error::Store(format!("could not read {}: {e}", path.display())))
+}
+
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Error> {
-    let text = fs::read_to_string(path).map_err(|e| io_error(path, e))?;
+    let text = read_text(path)?;
     toml::from_str(&text)
         .map_err(|e| Error::Store(format!("could not read {}: {e}", path.display())))
 }
 
 fn read_pem(path: &Path) -> Result<Vec<u8>, Error> {
-    let text = fs::read_to_string(path).map_err(|e| io_error(path, e))?;
+    let text = read_text(path)?;
     pem::parse(text)
         .map(pem::Pem::into_contents)
         .map_err(|e| Error::Store(format!("could not read {}: {e}", path.display())))

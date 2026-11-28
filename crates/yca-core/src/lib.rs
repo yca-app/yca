@@ -9,6 +9,7 @@
 
 pub mod agent;
 mod authority;
+mod bounded;
 mod csr;
 pub mod device;
 mod error;

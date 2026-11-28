@@ -212,6 +212,83 @@ fn an_issuing_ca_is_told_to_belong_before_there_is_a_workspace() {
     }
 }
 
+/// Opens a workspace on a thread of its own, and gives up on it if that
+/// takes longer than any reading of a few files can.
+fn opened_in_time(dir: &std::path::Path) -> Result<Store, Error> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let dir = dir.to_owned();
+    std::thread::spawn(move || {
+        let _ = tell.send(Store::open(dir));
+    });
+    told.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("opening the workspace waits on something")
+}
+
+#[test]
+fn a_workspace_file_that_is_no_file_is_refused_and_not_waited_on() {
+    // An agent names the workspace of its request, and the window opens it
+    // before the person sees anything. What is in the folder is not
+    // yca's alone: a link to a device without end, or a pipe nothing
+    // writes to, put where a file of the workspace is expected, would
+    // stop whoever reads it.
+    let pki = pki();
+    let dir = pki.store.dir().to_owned();
+    for name in ["ca.toml", "index.toml", "root.pem"] {
+        let file = dir.join(name);
+        let kept = fs::read(&file).unwrap();
+
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+        let refused = opened_in_time(&dir);
+        assert!(
+            matches!(&refused, Err(Error::Store(why)) if why.contains("is not an ordinary file")),
+            "{name}: {:?}",
+            refused.err()
+        );
+
+        fs::remove_file(&file).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let refused = opened_in_time(&dir);
+        assert!(
+            matches!(&refused, Err(Error::Store(why)) if why.contains("is not an ordinary file")),
+            "{name}: {:?}",
+            refused.err()
+        );
+
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, kept).unwrap();
+    }
+    opened_in_time(&dir).unwrap();
+
+    // The root certificate for devices is written again in place of
+    // whatever stands where it goes, instead of being read from it.
+    let for_devices = pki.store.root_for_devices().unwrap();
+    let kept = fs::read(&for_devices).unwrap();
+    fs::remove_file(&for_devices).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&for_devices)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (tell, told) = std::sync::mpsc::channel();
+    let store = Store::open(&dir).unwrap();
+    std::thread::spawn(move || {
+        let _ = tell.send(store.root_for_devices().map(|_| ()));
+    });
+    told.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the root certificate for devices waits on a pipe")
+        .unwrap();
+    assert_eq!(fs::read(&for_devices).unwrap(), kept);
+}
+
 #[test]
 fn a_folder_with_the_root_alone_signs_with_it() {
     // The whole authority on one YubiKey: no issuing CA, so the root is

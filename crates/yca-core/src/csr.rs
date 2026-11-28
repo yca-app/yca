@@ -1,8 +1,6 @@
 //! Certificate signing requests: a device generates its own key, keeps the
 //! private half and sends a request for a certificate.
 
-use std::fs;
-use std::io::Read;
 use std::net::IpAddr;
 use std::path::Path;
 
@@ -13,6 +11,7 @@ use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::prelude::FromDer;
 use x509_parser::public_key::PublicKey;
 
+use crate::bounded::{Unread, read_ordinary_file};
 use crate::{Authority, Error, IssuedCertificate, LeafRequest};
 
 /// RSA keys below this size are refused; current platforms reject them.
@@ -44,34 +43,18 @@ impl SigningRequest {
     /// word. Read in whole, either would stop whoever reads it.
     pub fn read(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        let unreadable =
-            |e: std::io::Error| Error::InvalidRequest(format!("{}: {e}", path.display()));
-        let fits = |metadata: fs::Metadata| {
-            if !metadata.is_file() {
-                Err(Error::InvalidRequest(format!(
-                    "{} is not an ordinary file, so it is not read as a certificate request",
-                    path.display()
-                )))
-            } else if metadata.len() > LARGEST_REQUEST_FILE {
-                Err(too_large(path))
-            } else {
-                Ok(())
-            }
-        };
-        // Asked before the file is opened: a pipe keeps whoever opens it
-        // waiting for something to be written to it.
-        fits(fs::metadata(path).map_err(unreadable)?)?;
-        let file = fs::File::open(path).map_err(unreadable)?;
-        // And asked again of what was opened, which is what is read.
-        fits(file.metadata().map_err(unreadable)?)?;
-        // A file can grow while it is read, so the reading stops by itself.
-        let mut bytes = Vec::new();
-        file.take(LARGEST_REQUEST_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(unreadable)?;
-        if bytes.len() as u64 > LARGEST_REQUEST_FILE {
-            return Err(too_large(path));
-        }
+        let bytes = read_ordinary_file(path, LARGEST_REQUEST_FILE).map_err(|why| match why {
+            Unread::NotAFile => Error::InvalidRequest(format!(
+                "{} is not an ordinary file, so it is not read as a certificate request",
+                path.display()
+            )),
+            Unread::TooLarge => Error::InvalidRequest(format!(
+                "{} is too large to be a certificate request: it has more than {} KiB",
+                path.display(),
+                LARGEST_REQUEST_FILE / 1024
+            )),
+            Unread::Io(e) => Error::InvalidRequest(format!("{}: {e}", path.display())),
+        })?;
         Self::parse(&bytes)
     }
 
@@ -132,14 +115,6 @@ impl SigningRequest {
     pub fn names(&self) -> &[String] {
         &self.names
     }
-}
-
-fn too_large(path: &Path) -> Error {
-    Error::InvalidRequest(format!(
-        "{} is too large to be a certificate request: it has more than {} KiB",
-        path.display(),
-        LARGEST_REQUEST_FILE / 1024
-    ))
 }
 
 fn general_name(name: &GeneralName<'_>) -> Option<String> {

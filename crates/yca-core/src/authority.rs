@@ -25,6 +25,9 @@ const BACKDATE: Duration = Duration::minutes(5);
 /// tests. The private key itself is never visible here.
 pub struct Authority<S> {
     pub(crate) cert_der: Vec<u8>,
+    /// From when the CA certificate is valid. One that another tool made
+    /// may be dated ahead.
+    not_before: OffsetDateTime,
     pub(crate) not_after: OffsetDateTime,
     is_root: bool,
     pub(crate) issuer: Issuer<'static, S>,
@@ -50,12 +53,14 @@ impl<S: SigningKey> Authority<S> {
             return Err(Error::KeyMismatch);
         }
 
+        let not_before = cert.validity().not_before.to_datetime();
         let not_after = cert.validity().not_after.to_datetime();
         let is_root = cert.subject().as_raw() == cert.issuer().as_raw();
         let issuer = Issuer::from_ca_cert_der(&cert_der.into(), key)?;
 
         Ok(Self {
             cert_der: cert_der.to_vec(),
+            not_before,
             not_after,
             is_root,
             issuer,
@@ -108,7 +113,7 @@ impl<S: SigningKey> Authority<S> {
         public_key: &impl PublicKeyData,
         now: OffsetDateTime,
     ) -> Result<IssuedCertificate, Error> {
-        self.ensure_not_expired(now)?;
+        self.ensure_valid_at(now)?;
 
         let not_before = start_of_validity(now);
         let not_after = match request.max_validity() {
@@ -201,11 +206,11 @@ impl<S: SigningKey> Authority<S> {
             .map_err(|_| Error::KeyMismatch)
     }
 
-    pub(crate) fn ensure_not_expired(&self, now: OffsetDateTime) -> Result<(), Error> {
-        if now >= self.not_after {
-            return Err(Error::CaExpired);
-        }
-        Ok(())
+    /// Refuses to sign at a moment the CA certificate is not valid: before
+    /// it begins, as well as after it ends. What a CA signs then is refused
+    /// by devices, and would be reported as done.
+    pub(crate) fn ensure_valid_at(&self, now: OffsetDateTime) -> Result<(), Error> {
+        valid_at(self.not_before, self.not_after, now)
     }
 }
 
@@ -224,9 +229,11 @@ pub fn issuing_ca_fits(
 ) -> Result<(), Error> {
     let (_, root) =
         X509Certificate::from_der(root_certificate_der).map_err(|e| Error::Parse(e.to_string()))?;
-    if now >= root.validity().not_after.to_datetime() {
-        return Err(Error::CaExpired);
-    }
+    valid_at(
+        root.validity().not_before.to_datetime(),
+        root.validity().not_after.to_datetime(),
+        now,
+    )?;
     if !signs_certificates(&root)? {
         return Err(Error::NotCa);
     }
@@ -250,6 +257,22 @@ pub fn issuing_ca_fits(
              of a certificate by its name. Choose another name",
             name.trim()
         )));
+    }
+    Ok(())
+}
+
+/// Whether a CA certificate valid from `not_before` until `not_after` is
+/// valid at `now`, and if not, why not.
+fn valid_at(
+    not_before: OffsetDateTime,
+    not_after: OffsetDateTime,
+    now: OffsetDateTime,
+) -> Result<(), Error> {
+    if now < not_before {
+        return Err(Error::CaNotYetValid(not_before));
+    }
+    if now >= not_after {
+        return Err(Error::CaExpired);
     }
     Ok(())
 }

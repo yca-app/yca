@@ -777,6 +777,60 @@ fn an_expired_ca_issues_nothing() {
 }
 
 #[test]
+fn a_ca_whose_validity_has_not_begun_signs_nothing_yet() {
+    // A root from another tool that is valid from tomorrow on, or one on a
+    // computer whose clock is behind. Devices refuse what it signs until
+    // then, so it signs nothing before: no certificate, no list and no CA
+    // below it. The error says from when.
+    let at = now();
+    let starts = at + Duration::days(1);
+    let key = ec_key();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(1));
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Future Root CA");
+    params.not_before = starts;
+    params.not_after = starts + Duration::days(3650);
+    let der = params.self_signed(&key).unwrap().der().to_vec();
+    let root = Authority::load(&der, key).unwrap();
+
+    let request = LeafRequest::tls_client("laptop").unwrap();
+    let refused = root.issue(&request, &ec_key(), at);
+    assert!(
+        matches!(&refused, Err(Error::CaNotYetValid(_))),
+        "{refused:?}"
+    );
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains(&starts.date().to_string()), "{said}");
+    assert!(matches!(
+        root.revocation_list(&[], 1, at),
+        Err(Error::CaNotYetValid(_))
+    ));
+    assert!(matches!(
+        root.create_issuing("Future Issuing CA", ec_key(), at),
+        Err(Error::CaNotYetValid(_))
+    ));
+    // Asked before a key is made for a CA below it, too.
+    assert!(matches!(
+        yca_core::issuing_ca_fits(&der, "Future Issuing CA", at),
+        Err(Error::CaNotYetValid(_))
+    ));
+
+    // From then on it signs.
+    let later = starts + Duration::minutes(1);
+    root.issue(&request, &ec_key(), later).unwrap();
+    root.revocation_list(&[], 1, later).unwrap();
+    root.create_issuing("Future Issuing CA", ec_key(), later)
+        .unwrap();
+}
+
+#[test]
 fn requests_need_a_name() {
     assert!(matches!(
         LeafRequest::tls_server(Vec::<String>::new()),

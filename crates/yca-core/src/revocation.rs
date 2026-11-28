@@ -83,7 +83,7 @@ impl<S: SigningKey> Authority<S> {
         number: u64,
         now: OffsetDateTime,
     ) -> Result<RevocationList, Error> {
-        self.ensure_not_expired(now)?;
+        self.ensure_valid_at(now)?;
         let this_update = start_of_validity(now);
         let next_update = self.not_after.min(this_update + VALIDITY);
 

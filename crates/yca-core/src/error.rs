@@ -1,3 +1,5 @@
+use time::{OffsetDateTime, UtcOffset};
+
 /// Everything that can go wrong in the core library.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -21,6 +23,16 @@ pub enum Error {
     /// The CA certificate has expired, so nothing can be issued from it.
     #[error("the CA certificate has expired")]
     CaExpired,
+
+    /// The CA certificate is not valid yet: it was dated ahead by the tool
+    /// that made it, or the clock of this computer is behind. Devices
+    /// refuse what it signs until the moment given.
+    #[error(
+        "the CA certificate is valid only from {}, so nothing can be signed with it yet. If the \
+         clock of this computer is behind, set it right",
+        moment(.0)
+    )]
+    CaNotYetValid(OffsetDateTime),
 
     /// The caller asked for something a profile does not allow.
     #[error("{0}")]
@@ -113,4 +125,16 @@ pub enum Error {
     /// The operating system could not provide random bytes.
     #[error("random number generator failed: {0}")]
     Random(String),
+}
+
+/// A moment as a person reads it: the day, and the time of day in UTC.
+fn moment(at: &OffsetDateTime) -> String {
+    let at = at.to_offset(UtcOffset::UTC);
+    format!(
+        "{} {:02}:{:02}:{:02} UTC",
+        at.date(),
+        at.hour(),
+        at.minute(),
+        at.second()
+    )
 }

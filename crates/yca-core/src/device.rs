@@ -302,11 +302,25 @@ fn look() -> Result<Devices, Error> {
                 continue;
             }
         };
-        let described = describe(&mut yubikey, name);
+        let described = describe(&mut yubikey, name.clone());
         release(yubikey);
-        devices.usable.push(described?);
+        take_in(&mut devices, name, described);
     }
     Ok(devices)
+}
+
+/// Puts a YubiKey that was looked at among the others: as one to use, or,
+/// if it could not be described, as one that cannot be used, and why.
+/// One odd YubiKey does not take the whole list down with it, and with
+/// it every signature with any other YubiKey.
+fn take_in(devices: &mut Devices, reader: String, described: Result<Device, Error>) {
+    match described {
+        Ok(device) => devices.usable.push(device),
+        Err(error) => devices.unusable.push(UnusableReader {
+            reader,
+            reason: error.to_string(),
+        }),
+    }
 }
 
 /// Lets go of a YubiKey that was only looked at.
@@ -513,6 +527,12 @@ pub(crate) fn read_slot_key(yubikey: &mut YubiKey) -> Result<SlotKey, SlotKeyErr
     let metadata = match piv::metadata(yubikey, CA_SLOT) {
         Ok(metadata) => metadata,
         Err(yubikey::Error::NotSupported) => return Err(SlotKeyError::NotReported),
+        // Asked where a certificate says there is a CA.
+        Err(yubikey::Error::NotFound) => {
+            return Err(SlotKeyError::Other(Error::Device(
+                "slot 9c holds the certificate of a CA, but no key".to_owned(),
+            )));
+        }
         Err(e) => return Err(SlotKeyError::Other(device_error(e))),
     };
     let SlotAlgorithmId::Asymmetric(algorithm) = metadata.algorithm else {
@@ -599,6 +619,25 @@ mod tests {
             held.get_pin_retries()
                 .unwrap_or_else(|e| panic!("YubiKey {}: {e}", device.serial));
         }
+    }
+
+    #[test]
+    fn a_yubikey_that_cannot_be_described_does_not_take_the_others_with_it() {
+        let mut devices = Devices::default();
+        take_in(&mut devices, "first".to_owned(), Ok(device(1, None)));
+        take_in(
+            &mut devices,
+            "second".to_owned(),
+            Err(Error::Device(
+                "slot 9c holds the certificate of a CA, but no key".to_owned(),
+            )),
+        );
+        take_in(&mut devices, "third".to_owned(), Ok(device(3, None)));
+        let serials: Vec<u32> = devices.usable.iter().map(|device| device.serial).collect();
+        assert_eq!(serials, [1, 3]);
+        assert_eq!(devices.unusable.len(), 1);
+        assert_eq!(devices.unusable[0].reader, "second");
+        assert!(devices.unusable[0].reason.contains("but no key"));
     }
 
     fn device(serial: u32, role: Option<CaRole>) -> Device {

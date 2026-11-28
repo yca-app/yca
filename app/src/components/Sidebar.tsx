@@ -244,7 +244,10 @@ export function Sidebar({
                       {reader.reader}
                     </span>
                   </div>
-                  <p className="pl-6">{t.unusableKey}</p>
+                  {/* Why, for whoever wants to know: what the YubiKey said. */}
+                  <p className="pl-6" title={reader.reason}>
+                    {t.unusableKey}
+                  </p>
                 </li>
               ))}
             </ul>

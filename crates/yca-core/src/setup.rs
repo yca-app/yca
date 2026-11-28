@@ -485,15 +485,21 @@ const NOT_A_PIN: [[u8; 8]; 2] = [[0x01; 8], [0x02; 8]];
 
 /// Uses up the attempts of a PIN or a PUK with values that are not it.
 fn lock(mut attempt: impl FnMut(&[u8]) -> Result<(), yubikey::Error>) -> Result<(), Error> {
+    // One value is tried until the attempts are used up. Should it be let
+    // in after all, it is the PIN, which also gives back all the attempts:
+    // from then on the other value is tried, which cannot be the PIN as
+    // well. Taking turns at every attempt instead would give the attempts
+    // back every other time, and never lock a PIN that is one of the two.
+    let mut value = 0;
     // A YubiKey can be set to allow up to 255 attempts.
-    for round in 0..600 {
-        match attempt(&NOT_A_PIN[round % 2]) {
+    for _ in 0..600 {
+        match attempt(&NOT_A_PIN[value]) {
             Err(yubikey::Error::PinLocked | yubikey::Error::WrongPin { tries: 0 }) => {
                 return Ok(());
             }
-            // One attempt less. Had a value been let in after all, the
-            // other one would not be.
-            Err(yubikey::Error::WrongPin { .. }) | Ok(()) => {}
+            // One attempt less.
+            Err(yubikey::Error::WrongPin { .. }) => {}
+            Ok(()) => value = 1 - value,
             Err(other) => return Err(device_error(other)),
         }
     }
@@ -613,8 +619,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(tried.len(), 3);
-        // Two values take turns, so that neither can be the real one twice.
-        assert_ne!(tried[0], tried[1]);
+
+        // A PIN that is one of the two values is let in once, which gives
+        // back every attempt; then the other value uses them up.
+        for pin in NOT_A_PIN {
+            let mut left = 3u8;
+            let mut rounds = 0;
+            lock(|tried| {
+                rounds += 1;
+                if tried == pin {
+                    left = 3;
+                    Ok(())
+                } else {
+                    left -= 1;
+                    Err(yubikey::Error::WrongPin { tries: left })
+                }
+            })
+            .unwrap();
+            assert!(rounds <= 4, "{rounds} rounds");
+        }
 
         // Already locked: one look is enough.
         let mut looks = 0;

@@ -20,10 +20,11 @@ use time::{Duration, OffsetDateTime};
 use yca_core::device::{self, CaRole, Device};
 use yca_core::view;
 use yca_core::{
-    Authority, CaKeyType, CertificateFolder, Error, ExportFile, ExportForm, ExportSource,
-    IssuedCertificate, KeyPair, LeafProfile, LeafRequest, NewCa, P12Encryption, P12Options,
-    PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, Record, Repack, RsaKeySize,
-    SigningRequest, Status, Store, Turn, YubiKeySigner,
+    Authority, CERTIFICATE_FILE, CaKeyType, CertificateFolder, Error, ExportFile, ExportForm,
+    ExportSource, FULLCHAIN_FILE, INTERMEDIATE_FILE, IssuedCertificate, KEY_FILE, KeyPair,
+    LeafProfile, LeafRequest, NewCa, P12_FILE, P12Encryption, P12Options, PKCS_ECDSA_P256_SHA256,
+    PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, Record, Repack, RsaKeySize, SigningRequest, Status,
+    Store, Turn, YubiKeySigner,
 };
 use zeroize::Zeroizing;
 
@@ -355,7 +356,8 @@ enum Command {
         files: Files,
 
         /// Directory to write the files to when there is no workspace
-        /// (default: out).
+        /// (default: out). It must not hold the files of a certificate
+        /// already: nothing there is written over.
         #[arg(long, conflicts_with = "store")]
         out: Option<PathBuf>,
     },
@@ -542,7 +544,8 @@ struct ExportArgs {
     p12: P12,
 
     /// Directory to write the files to when there is no workspace to keep
-    /// them (default: out).
+    /// them (default: out). It must not hold the files of a certificate
+    /// already: nothing there is written over.
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -934,6 +937,7 @@ fn issue(
         Files::Fullchain | Files::Separate => None,
     };
     let folder = folder_in(store.as_ref(), export_args.out.as_deref(), &names[0], group)?;
+    let target = target(folder.as_ref(), export_args.out.as_deref())?;
 
     let authority = open_ca(role, serial, store.as_ref())?;
     let key = algorithm.generate()?;
@@ -951,7 +955,7 @@ fn issue(
     }
     answer_with_certificate(&issued, names, folder.as_ref().map(|folder| folder.path()))?;
 
-    target(folder.as_ref(), export_args.out.as_deref()).write_all(&files)?;
+    target.write_all(&files)?;
     say!();
     say!("Certificate for {}", names.join(", "));
     say!("Valid until {}", issued.not_after().date());
@@ -1608,6 +1612,8 @@ fn sign_csr(
     let mut store = store.map(Store::open).transpose()?;
     let role = signing_role(root, store.as_ref());
     let folder = folder_in(store.as_ref(), out, &names[0], group)?;
+    // Where the files go is settled before the YubiKey signs.
+    let target = target(folder.as_ref(), out)?;
 
     let authority = open_ca(role, device, store.as_ref())?;
     let now = OffsetDateTime::now_utc();
@@ -1627,7 +1633,7 @@ fn sign_csr(
     }
     answer_with_certificate(&issued, &names, folder.as_ref().map(|folder| folder.path()))?;
 
-    target(folder.as_ref(), out).write_all(&bundle)?;
+    target.write_all(&bundle)?;
     say!();
     say!("The private key never left the device; install the certificate there.");
     say!("Valid until {}", issued.not_after().date());
@@ -2305,6 +2311,7 @@ fn pem_certificate(der: &[u8]) -> String {
 
 fn demo(hosts: &[String], export_args: &ExportArgs, algorithm: Algorithm) -> Result<()> {
     let now = OffsetDateTime::now_utc();
+    let target = target(None, export_args.out.as_deref())?;
     let password = match export_args.files {
         Files::P12 => Some(p12_password()?),
         Files::Fullchain | Files::Separate => None,
@@ -2316,7 +2323,7 @@ fn demo(hosts: &[String], export_args: &ExportArgs, algorithm: Algorithm) -> Res
     let server_key = algorithm.generate()?;
     let server = issuing.issue(&LeafRequest::tls_server(hosts)?, &server_key, now)?;
 
-    target(None, export_args.out.as_deref()).write_all(&bundle(
+    target.write_all(&bundle(
         export_args,
         &server,
         &server_key,
@@ -2356,17 +2363,11 @@ impl Target<'_> {
     fn write(&self, file: &ExportFile) -> Result<()> {
         match self {
             Target::Folder(_) => Ok(()),
-            Target::Directory(out) => {
-                fs::create_dir_all(out)
-                    .with_context(|| format!("could not create {}", out.display()))?;
-                let path = out.join(&file.name);
-                if file.holds_private_key {
-                    write_private(&path, &file.contents)
-                } else {
-                    fs::write(&path, &file.contents)
-                        .with_context(|| format!("could not write {}", path.display()))
-                }
-            }
+            Target::Directory(out) => write_new(
+                &out.join(&file.name),
+                &file.contents,
+                file.holds_private_key,
+            ),
         }
     }
 
@@ -2402,12 +2403,53 @@ fn folder_in(
     }
 }
 
-/// Without a workspace: the directory named with --out, or `out`.
-fn target<'a>(folder: Option<&'a CertificateFolder>, out: Option<&'a Path>) -> Target<'a> {
+/// Where the files of a certificate go. Without a workspace that is the
+/// directory named with --out, or `out`, and whether it can take them is
+/// settled here, which is before anything is signed: see
+/// [`free_for_a_certificate`].
+fn target<'a>(folder: Option<&'a CertificateFolder>, out: Option<&'a Path>) -> Result<Target<'a>> {
     match folder {
-        Some(folder) => Target::Folder(folder),
-        None => Target::Directory(out.unwrap_or(Path::new(DEFAULT_OUT))),
+        Some(folder) => Ok(Target::Folder(folder)),
+        None => {
+            let out = out.unwrap_or(Path::new(DEFAULT_OUT));
+            free_for_a_certificate(out)?;
+            Ok(Target::Directory(out))
+        }
     }
+}
+
+/// The files a certificate is handed over as, in every form there is.
+const FILES_OF_A_CERTIFICATE: [&str; 5] = [
+    KEY_FILE,
+    P12_FILE,
+    FULLCHAIN_FILE,
+    CERTIFICATE_FILE,
+    INTERMEDIATE_FILE,
+];
+
+/// Makes the directory that takes the files of a certificate where there
+/// is no workspace, and refuses one that holds such files already.
+///
+/// The files have the same names for every certificate. Written into a
+/// directory that holds an earlier one, they would take the place of its
+/// private key, of which there is no other copy, and what is left of
+/// another form would lie beside them as if it belonged. A workspace
+/// gives every certificate a folder of its own; here the person does, and
+/// is told so before the YubiKey signs, not after.
+fn free_for_a_certificate(out: &Path) -> Result<()> {
+    fs::create_dir_all(out).with_context(|| format!("could not create {}", out.display()))?;
+    for name in FILES_OF_A_CERTIFICATE {
+        // Whatever goes by the name: a link that leads nowhere is in the
+        // way as well, and would be followed by a write.
+        if fs::symlink_metadata(out.join(name)).is_ok() {
+            bail!(
+                "{} already holds {name}, a file of an earlier certificate, and yca writes \
+                 over none of them. Move the old files away, or name another directory with --out",
+                out.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The files of a new certificate with its key, in the form asked for.
@@ -2524,13 +2566,19 @@ fn write_public(path: &Path, contents: &str) -> Result<()> {
     fs::write(path, contents).with_context(|| format!("could not write {}", path.display()))
 }
 
-/// Writes a private key readable by the owner only.
-fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
+/// Writes a file that is not there yet, one with a private key readable
+/// by the owner only.
+///
+/// The file is made, never opened: one of that name is not written over,
+/// a link put there is not followed, and the permissions are the ones
+/// given here and not those of whatever was there.
+fn write_new(path: &Path, contents: &[u8], private: bool) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    if private {
+        options.mode(0o600);
+    }
+    let mut file = options
         .open(path)
         .with_context(|| format!("could not write {}", path.display()))?;
     file.write_all(contents)

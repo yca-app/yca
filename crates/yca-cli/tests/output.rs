@@ -1,6 +1,8 @@
 //! Where the command writes files, and where it does not. None of these
 //! tests needs a YubiKey, and none gets as far as one.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -44,4 +46,128 @@ fn a_new_issuing_ca_takes_a_workspace_or_a_directory_not_both() {
     assert!(said.contains("cannot be used with"), "{said}");
     assert!(!dir.path().join("elsewhere").exists());
     assert!(!dir.path().join("out").exists());
+}
+
+/// A throwaway certificate with keys made in memory, written as files into
+/// a directory: what `yca issue` does without a workspace, less the
+/// YubiKey.
+fn demo(dir: &Path, more: &[&str]) -> (bool, String) {
+    let mut arguments = vec!["demo", "--host", "nas.example", "--algorithm", "ecdsa"];
+    arguments.extend(more);
+    yca_in(dir, &arguments)
+}
+
+#[test]
+fn the_files_of_an_earlier_certificate_are_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    // The directory is made where it is not there, and the key in it is
+    // its owner's alone.
+    let (ok, said) = demo(dir.path(), &["--out", "first/certificate"]);
+    assert!(ok, "{said}");
+    let out = dir.path().join("first/certificate");
+    let key = fs::read(out.join("private-key.key")).unwrap();
+    let chain = fs::read(out.join("fullchain.crt")).unwrap();
+    let mode = |name: &str| fs::metadata(out.join(name)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode("private-key.key"), 0o600);
+
+    // A second certificate does not go into the same directory, in the
+    // same form or another: the files have the same names, and the key of
+    // the first has no other copy.
+    for form in ["fullchain", "separate"] {
+        let (ok, said) = demo(dir.path(), &["--out", "first/certificate", "--files", form]);
+        assert!(!ok, "{said}");
+        assert!(said.contains("already holds private-key.key"), "{said}");
+        assert!(said.contains("--out"), "{said}");
+        assert_eq!(fs::read(out.join("private-key.key")).unwrap(), key);
+        assert_eq!(fs::read(out.join("fullchain.crt")).unwrap(), chain);
+        assert!(!out.join("certificate.crt").exists());
+    }
+
+    // Nor is a certificate alone written over, as a device's own request
+    // leaves it, and no key is laid beside it.
+    fs::remove_file(out.join("private-key.key")).unwrap();
+    let (ok, said) = demo(dir.path(), &["--out", "first/certificate"]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("already holds fullchain.crt"), "{said}");
+    assert!(!out.join("private-key.key").exists());
+
+    // Another directory takes it.
+    let (ok, said) = demo(dir.path(), &["--out", "second"]);
+    assert!(ok, "{said}");
+    assert!(dir.path().join("second/private-key.key").is_file());
+}
+
+#[test]
+fn without_a_directory_named_the_files_go_to_out_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ok, said) = demo(dir.path(), &[]);
+    assert!(ok, "{said}");
+    let key = fs::read(dir.path().join("out/private-key.key")).unwrap();
+
+    let (ok, said) = demo(dir.path(), &[]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("out already holds"), "{said}");
+    assert_eq!(
+        fs::read(dir.path().join("out/private-key.key")).unwrap(),
+        key
+    );
+}
+
+#[test]
+fn a_key_is_not_written_through_a_link_or_into_a_file_others_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+
+    // A link where the key goes would take it somewhere else.
+    let elsewhere = dir.path().join("elsewhere.key");
+    std::os::unix::fs::symlink(&elsewhere, out.join("private-key.key")).unwrap();
+    let (ok, said) = demo(dir.path(), &[]);
+    assert!(!ok, "{said}");
+    assert!(!elsewhere.exists());
+    assert!(!out.join("fullchain.crt").exists());
+    fs::remove_file(out.join("private-key.key")).unwrap();
+
+    // A file that is there keeps what it holds and who may read it: the
+    // key is not poured into it.
+    fs::write(out.join("private-key.key"), "what was there").unwrap();
+    fs::set_permissions(
+        out.join("private-key.key"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let (ok, said) = demo(dir.path(), &[]);
+    assert!(!ok, "{said}");
+    assert_eq!(
+        fs::read_to_string(out.join("private-key.key")).unwrap(),
+        "what was there"
+    );
+}
+
+#[test]
+fn a_directory_that_is_taken_is_refused_before_a_yubikey_is_asked() {
+    // `yca issue` without a workspace: where the files go is settled before
+    // the CA is opened, so the answer is the same with no YubiKey at all.
+    // The serial number is one no YubiKey has: nothing could sign for it.
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("out")).unwrap();
+    fs::write(dir.path().join("out/private-key.key"), "an earlier key").unwrap();
+    let (ok, said) = yca_in(
+        dir.path(),
+        &[
+            "issue",
+            "--profile",
+            "tls-server",
+            "--name",
+            "nas.example",
+            "--device",
+            "1",
+        ],
+    );
+    assert!(!ok, "{said}");
+    assert!(said.contains("out already holds private-key.key"), "{said}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("out/private-key.key")).unwrap(),
+        "an earlier key"
+    );
 }

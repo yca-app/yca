@@ -93,7 +93,7 @@ pub(crate) struct FileView {
 impl FileView {
     pub(crate) fn of(file: ExportFile) -> Self {
         FileView {
-            name: file.name,
+            name: file.name.clone(),
             holds_private_key: file.holds_private_key,
         }
     }

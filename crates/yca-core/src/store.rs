@@ -342,7 +342,7 @@ impl CertificateFolder {
 }
 
 /// What writing a certificate's files anew takes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Repack<'a> {
     /// The form to write them in.
     pub form: ExportForm,
@@ -354,6 +354,17 @@ pub struct Repack<'a> {
     pub password: Option<&'a str>,
     /// How to encrypt that file.
     pub encryption: P12Encryption,
+}
+
+impl std::fmt::Debug for Repack<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Repack")
+            .field("form", &self.form)
+            .field("opens", &self.opens.map(|_| "<password>"))
+            .field("password", &self.password.map(|_| "<password>"))
+            .field("encryption", &self.encryption)
+            .finish()
+    }
 }
 
 /// A certificate's folder after its files were written anew.
@@ -1184,7 +1195,7 @@ impl Store {
     ) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         let in_clear = folder.join(KEY_FILE);
         if in_clear.is_file() {
-            return Ok(Some(Zeroizing::new(read_pem(&in_clear)?)));
+            return Ok(Some(read_private_key(&in_clear)?));
         }
         let sealed = folder.join(P12_FILE);
         if !sealed.is_file() {
@@ -2357,6 +2368,14 @@ fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Error> {
     let text = read_text(path)?;
     toml::from_str(&text)
         .map_err(|e| Error::Store(format!("could not read {}: {e}", path.display())))
+}
+
+/// A private key from its PEM file, read in buffers that are wiped when
+/// they go.
+fn read_private_key(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let text = Zeroizing::new(read_bytes(path)?);
+    crate::export::private_key_from_pem(&text)
+        .ok_or_else(|| Error::Store(format!("could not read {}: no key in it", path.display())))
 }
 
 fn read_pem(path: &Path) -> Result<Vec<u8>, Error> {

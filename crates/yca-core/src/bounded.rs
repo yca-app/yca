@@ -49,7 +49,9 @@ pub(crate) fn read_ordinary_file(path: &Path, limit: u64) -> Result<Vec<u8>, Unr
     if metadata.len() > limit {
         return Err(Unread::TooLarge);
     }
-    let mut bytes = Vec::new();
+    // Room for all of it from the start. A buffer that has to grow leaves
+    // what it held where it was, and the file may hold a private key.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(Unread::Io)?;

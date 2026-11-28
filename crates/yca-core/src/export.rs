@@ -12,9 +12,9 @@ use p12_keystore::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::authority::{encode_pem, encode_pem_as};
+use crate::authority::encode_pem;
 use crate::{Error, IssuedCertificate};
 
 /// The certificate on its own, or the only certificate file where the
@@ -71,8 +71,9 @@ pub enum P12Encryption {
     Compatible,
 }
 
-/// One file of a certificate's folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One file of a certificate's folder. One that holds a private key is
+/// wiped when it goes, and is not printed for debugging.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExportFile {
     /// File name, without a directory.
     pub name: String,
@@ -84,8 +85,32 @@ pub struct ExportFile {
     pub purpose: &'static str,
 }
 
+impl Drop for ExportFile {
+    fn drop(&mut self) {
+        if self.holds_private_key {
+            self.contents.zeroize();
+        }
+    }
+}
+
+impl std::fmt::Debug for ExportFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let contents = if self.holds_private_key {
+            "<private key>".to_owned()
+        } else {
+            format!("<{} bytes>", self.contents.len())
+        };
+        f.debug_struct("ExportFile")
+            .field("name", &self.name)
+            .field("contents", &contents)
+            .field("holds_private_key", &self.holds_private_key)
+            .field("purpose", &self.purpose)
+            .finish()
+    }
+}
+
 /// What the files are made from.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ExportSource<'a> {
     /// The certificate to install.
     pub issued: &'a IssuedCertificate,
@@ -94,8 +119,20 @@ pub struct ExportSource<'a> {
     pub private_key_der: Option<&'a [u8]>,
 }
 
+impl std::fmt::Debug for ExportSource<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportSource")
+            .field("issued", &self.issued)
+            .field(
+                "private_key_der",
+                &self.private_key_der.map(|_| "<private key>"),
+            )
+            .finish()
+    }
+}
+
 /// Password and encryption of a `.p12` file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct P12Options<'a> {
     /// The password that opens the file. Must not be empty; phones refuse
     /// a `.p12` without one.
@@ -104,6 +141,16 @@ pub struct P12Options<'a> {
     pub encryption: P12Encryption,
     /// The name the certificate shows up under after import.
     pub label: &'a str,
+}
+
+impl std::fmt::Debug for P12Options<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("P12Options")
+            .field("password", &"<password>")
+            .field("encryption", &self.encryption)
+            .field("label", &self.label)
+            .finish()
+    }
 }
 
 /// Builds the files of one form. [`ExportForm::Pkcs12`] needs the private
@@ -159,7 +206,7 @@ pub fn export(
     };
     files.extend(source.private_key_der.map(|der| ExportFile {
         name: KEY_FILE.to_owned(),
-        contents: encode_pem_as("PRIVATE KEY", der).into_bytes(),
+        contents: std::mem::take(&mut *private_key_pem(der)),
         holds_private_key: true,
         purpose: "private key of the certificate",
     }));
@@ -199,6 +246,53 @@ pub fn p12_encryption(contents: &[u8]) -> P12Encryption {
     } else {
         P12Encryption::Modern
     }
+}
+
+/// A private key as the text of its PEM file. Made in buffers that are
+/// wiped when they go: the PEM library leaves the key, and its Base64,
+/// behind in memory that is freed as it is.
+pub(crate) fn private_key_pem(der: &[u8]) -> Zeroizing<Vec<u8>> {
+    use base64::Engine;
+    const BEGIN: &[u8] = b"-----BEGIN PRIVATE KEY-----\n";
+    const END: &[u8] = b"-----END PRIVATE KEY-----\n";
+    let length = base64::encoded_len(der.len(), true).expect("a private key is small");
+    let mut encoded = Zeroizing::new(vec![0; length]);
+    base64::engine::general_purpose::STANDARD
+        .encode_slice(der, &mut encoded)
+        .expect("the buffer is as long as the Base64");
+    // Room for all of it from the start: a buffer that has to grow leaves
+    // what it held where it was.
+    let mut pem = Zeroizing::new(Vec::with_capacity(
+        BEGIN.len() + length + length.div_ceil(64) + END.len(),
+    ));
+    pem.extend_from_slice(BEGIN);
+    for line in encoded.chunks(64) {
+        pem.extend_from_slice(line);
+        pem.push(b'\n');
+    }
+    pem.extend_from_slice(END);
+    pem
+}
+
+/// The private key in the text of a PEM file, read in buffers that are
+/// wiped when they go. `None` where the text holds no PEM block.
+pub(crate) fn private_key_from_pem(text: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    use base64::Engine;
+    let text = std::str::from_utf8(text).ok()?;
+    let begin = "-----BEGIN ";
+    let after_begin = &text[text.find(begin)? + begin.len()..];
+    let label_ends = after_begin.find("-----")?;
+    let label = &after_begin[..label_ends];
+    let body = &after_begin[label_ends + "-----".len()..];
+    let body = &body[..body.find(&format!("-----END {label}-----"))?];
+    let mut encoded = Zeroizing::new(Vec::with_capacity(body.len()));
+    encoded.extend(body.bytes().filter(|byte| !byte.is_ascii_whitespace()));
+    let mut der = Zeroizing::new(vec![0; base64::decoded_len_estimate(encoded.len())]);
+    let length = base64::engine::general_purpose::STANDARD
+        .decode_slice(&*encoded, &mut der)
+        .ok()?;
+    der.truncate(length);
+    Some(der)
 }
 
 fn public(name: &str, pem: String, purpose: &'static str) -> ExportFile {
@@ -256,4 +350,68 @@ fn pkcs12(
         .mac_algorithm(mac)
         .write()
         .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authority::encode_pem_as;
+
+    #[test]
+    fn a_private_key_is_written_and_read_as_the_pem_library_would() {
+        let samples: [Vec<u8>; 5] = [
+            Vec::new(),
+            vec![1],
+            vec![1, 2],
+            (0..=255).collect(),
+            (0..1217_u32).map(|n| (n * 7) as u8).collect(),
+        ];
+        for der in samples {
+            let ours = private_key_pem(&der);
+            assert_eq!(&ours[..], encode_pem_as("PRIVATE KEY", &der).as_bytes());
+            // Made in the room it was given, which never had to grow.
+            assert_eq!(ours.capacity(), ours.len());
+            assert_eq!(private_key_from_pem(&ours).as_deref(), Some(&der));
+            // As another tool may write it: other line ends, another label.
+            let theirs = pem::encode_config(
+                &pem::Pem::new("EC PRIVATE KEY", der.clone()),
+                pem::EncodeConfig::new().set_line_ending(pem::LineEnding::CRLF),
+            );
+            assert_eq!(
+                private_key_from_pem(theirs.as_bytes()).as_deref(),
+                Some(&der)
+            );
+        }
+        for text in [
+            "no key here",
+            "-----BEGIN PRIVATE KEY-----\n!!!!\n-----END PRIVATE KEY-----\n",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END OTHER KEY-----\n",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n",
+        ] {
+            assert!(private_key_from_pem(text.as_bytes()).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_printed_for_debugging_holds_no_key_and_no_password() {
+        let der = vec![0x5a; 48];
+        let pem = private_key_pem(&der);
+        let file = ExportFile {
+            name: KEY_FILE.to_owned(),
+            contents: pem.to_vec(),
+            holds_private_key: true,
+            purpose: "private key of the certificate",
+        };
+        let printed = format!("{file:?}");
+        let key_text = std::str::from_utf8(&pem).unwrap().lines().nth(1).unwrap();
+        assert!(!printed.contains(key_text), "{printed}");
+        assert!(!printed.contains("90, 90"), "{printed}");
+
+        let options = P12Options {
+            password: "correct horse",
+            encryption: P12Encryption::Modern,
+            label: "nas",
+        };
+        assert!(!format!("{options:?}").contains("correct horse"));
+    }
 }

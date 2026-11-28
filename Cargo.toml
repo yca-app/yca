@@ -27,6 +27,9 @@ der = "0.8"
 sha2 = "0.10"
 sha1 = "0.11"
 zeroize = "1"
+# Base64 of a private key into buffers that are wiped; the PEM library's
+# own encoder leaves copies behind.
+base64 = "0.23"
 # Opening a file without waiting on it, where something may have put a pipe.
 libc = "0.2"
 rpassword = "7"

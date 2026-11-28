@@ -10,11 +10,11 @@
 //! nothing is put before the person that nobody waits for any more.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -29,6 +29,25 @@ const GONE: &str = "yca://agent-gone";
 /// was started for its sake.
 const STARTING: Duration = Duration::from_secs(20);
 
+// Whatever runs as the user can reach the socket, and nothing it sends
+// there may take the app down or fill its memory. A request is a line of
+// a few hundred bytes, a program has a handful of them at most, and there
+// are a few programs. The bounds below are far from all of that, and what
+// goes beyond them is not a program that means well.
+
+/// The longest line a program may send.
+const LONGEST_LINE: usize = 64 * 1024;
+/// How many requests of one program may wait behind the one that is with
+/// the window.
+const MOST_WAITING: usize = 32;
+/// How many programs are listened to at the same time.
+const MOST_PROGRAMS: usize = 32;
+/// How much of the name a program gives for itself is shown, in
+/// characters. It stands in a line of the dialog, above the buttons.
+const LONGEST_NAME: usize = 80;
+/// How long a program may take to accept an answer it is sent.
+const SLOWEST_LISTENER: Duration = Duration::from_secs(10);
+
 /// What a connection hears about: from the program, and from the window.
 enum Event {
     /// A line the program wrote: a request.
@@ -37,6 +56,10 @@ enum Event {
     Reply(String, Reply),
     /// The program hung up.
     Gone,
+    /// The program wrote a line that is longer than a request can be.
+    TooLong,
+    /// The program has more requests waiting than a program has.
+    TooMany,
 }
 
 /// The requests that are with the window, waiting for the person.
@@ -125,12 +148,64 @@ pub(crate) fn listen(app: &AppHandle) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let app = app.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let app = app.clone();
-            std::thread::spawn(move || serve(&app, stream));
+    std::thread::spawn(move || accept(listener, app));
+}
+
+/// Listens to the programs that connect, each for as long as it stays,
+/// and to no more of them at a time than [`MOST_PROGRAMS`]: one that
+/// comes on top of that finds the line closed and may come again.
+fn accept(listener: UnixListener, window: impl Window + Clone + Send + 'static) {
+    let listened_to = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming().flatten() {
+        if listened_to.fetch_add(1, Ordering::AcqRel) >= MOST_PROGRAMS {
+            listened_to.fetch_sub(1, Ordering::AcqRel);
+            continue;
         }
-    });
+        let window = window.clone();
+        let listened_to = listened_to.clone();
+        std::thread::spawn(move || {
+            serve(&window, stream);
+            listened_to.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+}
+
+/// Reads the next line a program wrote, without its end. A line that is
+/// longer than a request can be is not read to its end, wherever that
+/// would be.
+fn next_line(program: &mut impl BufRead) -> Line {
+    let mut line = Vec::new();
+    match program
+        .by_ref()
+        .take(LONGEST_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)
+    {
+        Ok(0) | Err(_) => Line::None,
+        Ok(_) if line.last() != Some(&b'\n') && line.len() > LONGEST_LINE => Line::TooLong,
+        Ok(_) => match String::from_utf8(line) {
+            Ok(line) => Line::Read(line.trim_end_matches(['\n', '\r']).to_owned()),
+            Err(_) => Line::None,
+        },
+    }
+}
+
+/// What came of reading a line.
+enum Line {
+    Read(String),
+    /// More than [`LONGEST_LINE`] bytes without an end.
+    TooLong,
+    /// The program hung up, or wrote what is no text.
+    None,
+}
+
+/// The name a program gave for itself, cut to what a dialog has room for.
+fn shown_name(name: &str) -> String {
+    if name.chars().count() <= LONGEST_NAME {
+        return name.to_owned();
+    }
+    let mut cut: String = name.chars().take(LONGEST_NAME).collect();
+    cut.push('…');
+    cut
 }
 
 /// Takes the requests of one program for as long as it stays connected.
@@ -138,29 +213,50 @@ pub(crate) fn listen(app: &AppHandle) {
 /// of it waits here. When the program hangs up, the request it has with
 /// the window is taken back.
 fn serve(window: &impl Window, stream: UnixStream) {
-    let Ok(reading) = stream.try_clone() else {
+    let (Ok(reading), Ok(line)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
-    let mut answers = stream;
+    // A program that does not take its answers is not waited on for good.
+    let _ = stream.set_write_timeout(Some(SLOWEST_LISTENER));
+    converse(window, stream, reading);
+    // Whichever way it ended, the line is closed in both directions: what
+    // still reads from it then finds its end and goes away as well.
+    let _ = line.shutdown(std::net::Shutdown::Both);
+}
+
+fn converse(window: &impl Window, mut answers: UnixStream, reading: UnixStream) {
     let (tell, events) = mpsc::channel();
     let lines = tell.clone();
+    // The requests the program has sent that have not gone to the window
+    // yet. Counted where they are read, so that they cannot pile up while
+    // the window, or the program itself, keeps this end busy.
+    let ahead = Arc::new(AtomicUsize::new(0));
+    let read_ahead = ahead.clone();
     std::thread::spawn(move || {
-        for line in BufReader::new(reading).lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            if lines.send(Event::Line(line)).is_err() {
-                return;
+        let mut program = BufReader::new(reading);
+        let last = loop {
+            match next_line(&mut program) {
+                Line::Read(line) if line.trim().is_empty() => {}
+                // One may be on its way to the window at this moment.
+                Line::Read(_) if read_ahead.fetch_add(1, Ordering::AcqRel) > MOST_WAITING => {
+                    break Event::TooMany;
+                }
+                Line::Read(line) => {
+                    if lines.send(Event::Line(line)).is_err() {
+                        return;
+                    }
+                }
+                Line::TooLong => break Event::TooLong,
+                Line::None => break Event::Gone,
             }
-        }
-        let _ = lines.send(Event::Gone);
+        };
+        let _ = lines.send(last);
     });
 
     let mut with_window: Option<String> = None;
     let mut later: VecDeque<String> = VecDeque::new();
     for event in events {
         match event {
-            Event::Line(line) if line.trim().is_empty() => {}
             Event::Line(line) => later.push_back(line),
             // An answer to a request that is not with the window any more
             // is nobody's to hear.
@@ -187,20 +283,43 @@ fn serve(window: &impl Window, stream: UnixStream) {
                 }
                 return;
             }
+            // A program that sends what no request can be, or more
+            // requests than anybody has, is told so and not listened to
+            // any longer. The request it has with the window is taken
+            // back, as when it hangs up.
+            Event::TooLong | Event::TooMany => {
+                let message = match event {
+                    Event::TooLong => {
+                        format!("a request can be {LONGEST_LINE} bytes long at most")
+                    }
+                    _ => {
+                        format!("more than {MOST_WAITING} requests are waiting; no more are taken")
+                    }
+                };
+                let _ = say(&mut answers, &Reply::Failed { message });
+                if let Some(id) = with_window {
+                    window.gone(&id);
+                }
+                return;
+            }
         }
         // The next request goes to the window as soon as it has none.
         while with_window.is_none() {
             let Some(line) = later.pop_front() else {
                 break;
             };
+            ahead.fetch_sub(1, Ordering::AcqRel);
             let said = match serde_json::from_str::<Request>(&line) {
-                Ok(request) => match window.show(&request, tell.clone()) {
-                    Ok(()) => {
-                        with_window = Some(request.id);
-                        Ok(())
+                Ok(mut request) => {
+                    request.from = shown_name(&request.from);
+                    match window.show(&request, tell.clone()) {
+                        Ok(()) => {
+                            with_window = Some(request.id);
+                            Ok(())
+                        }
+                        Err(message) => say(&mut answers, &Reply::Failed { message }),
                     }
-                    Err(message) => say(&mut answers, &Reply::Failed { message }),
-                },
+                }
                 Err(error) => say(
                     &mut answers,
                     &Reply::Failed {
@@ -256,6 +375,8 @@ mod tests {
     struct Stand {
         shown: Mutex<Vec<(String, mpsc::Sender<Event>)>>,
         log: Mutex<Vec<String>>,
+        /// Who each request that was shown is said to be from.
+        names: Mutex<Vec<String>>,
     }
 
     impl Stand {
@@ -287,6 +408,7 @@ mod tests {
 
     impl Window for Arc<Stand> {
         fn show(&self, request: &Request, told: mpsc::Sender<Event>) -> Result<(), String> {
+            self.names.lock().unwrap().push(request.from.clone());
             self.note(format!("show {}", request.id));
             self.shown.lock().unwrap().push((request.id.clone(), told));
             Ok(())
@@ -303,15 +425,25 @@ mod tests {
     }
 
     fn request(id: &str) -> String {
+        request_from(id, "a test")
+    }
+
+    fn request_from(id: &str, from: &str) -> String {
         let request = Request {
             id: id.to_owned(),
-            from: "a test".to_owned(),
+            from: from.to_owned(),
             workspace: None,
             ask: Ask::Delete {
                 serial: "ab12".to_owned(),
             },
         };
         format!("{}\n", serde_json::to_string(&request).unwrap())
+    }
+
+    /// Whether the app has closed the line: nothing more comes over it.
+    fn closed(answers: &mut BufReader<UnixStream>) -> bool {
+        let mut line = String::new();
+        matches!(answers.read_line(&mut line), Ok(0))
     }
 
     /// A program connected to a window that is stood in for.
@@ -388,5 +520,137 @@ mod tests {
         // The window is told, and the request that waited behind it is
         // never shown.
         assert_eq!(stand.log(), ["show 1", "forward", "gone 1"]);
+    }
+
+    #[test]
+    fn a_line_that_is_no_request_for_its_length_ends_the_conversation() {
+        let (stand, mut program, mut answers) = connected();
+        program.write_all(request("1").as_bytes()).unwrap();
+        stand.wait_for(1);
+
+        // A line without an end is not read to wherever its end would be.
+        // What is written beyond what is read may find the line closed.
+        let _ = program.write_all(&vec![b'x'; LONGEST_LINE + 10]);
+        assert!(
+            matches!(heard(&mut answers), Reply::Failed { message } if message.contains("bytes long at most"))
+        );
+        assert!(closed(&mut answers));
+        // The request that was with the window is taken back.
+        stand.wait_for(2);
+        assert_eq!(stand.log(), ["show 1", "gone 1"]);
+    }
+
+    #[test]
+    fn a_line_as_long_as_a_request_can_be_is_still_read() {
+        let (stand, mut program, mut answers) = connected();
+        // Not a request, but a line: it is answered as one that cannot be
+        // read, and the program is listened to further.
+        let mut line = vec![b'x'; LONGEST_LINE];
+        line.push(b'\n');
+        let writer = {
+            let mut program = program.try_clone().unwrap();
+            std::thread::spawn(move || program.write_all(&line).unwrap())
+        };
+        assert!(
+            matches!(heard(&mut answers), Reply::Failed { message } if message.contains("cannot be read"))
+        );
+        writer.join().unwrap();
+        program.write_all(request("1").as_bytes()).unwrap();
+        stand.wait_for(1);
+        assert_eq!(stand.log(), ["show 1"]);
+    }
+
+    #[test]
+    fn more_requests_than_a_program_has_are_not_kept() {
+        let (stand, mut program, mut answers) = connected();
+        program.write_all(request("first").as_bytes()).unwrap();
+        stand.wait_for(1);
+        // One is with the window. Behind it wait as many as may, and two
+        // more than that, for the one that may be on its way.
+        let mut flood = String::new();
+        for number in 0..MOST_WAITING + 2 {
+            flood.push_str(&request(&format!("more-{number}")));
+        }
+        let _ = program.write_all(flood.as_bytes());
+
+        assert!(
+            matches!(heard(&mut answers), Reply::Failed { message } if message.contains("requests are waiting"))
+        );
+        assert!(closed(&mut answers));
+        stand.wait_for(2);
+        // None of them was shown, and the first is taken back.
+        assert_eq!(stand.log(), ["show first", "gone first"]);
+    }
+
+    #[test]
+    fn the_name_a_program_gives_for_itself_is_cut_to_what_a_dialog_has_room_for() {
+        assert_eq!(shown_name("Claude Code"), "Claude Code");
+        let exactly = "é".repeat(LONGEST_NAME);
+        assert_eq!(shown_name(&exactly), exactly);
+        let long = shown_name(&"é".repeat(LONGEST_NAME + 1));
+        assert_eq!(long.chars().count(), LONGEST_NAME + 1);
+        assert!(long.ends_with('…'));
+
+        // The window is shown the name as it is cut.
+        let (stand, mut program, _answers) = connected();
+        let endless = "A program with a very long name. ".repeat(1000);
+        program
+            .write_all(request_from("1", &endless).as_bytes())
+            .unwrap();
+        stand.wait_for(1);
+        let names = stand.names.lock().unwrap().clone();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].chars().count(), LONGEST_NAME + 1);
+        assert!(names[0].starts_with("A program with a very long name. A program"));
+    }
+
+    #[test]
+    fn no_more_programs_are_listened_to_at_a_time_than_there_is_room_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let stand = Arc::new(Stand::default());
+        let window = stand.clone();
+        std::thread::spawn(move || accept(listener, window));
+
+        // As many as there is room for, each with a request of its own.
+        let mut programs = Vec::new();
+        for number in 0..MOST_PROGRAMS {
+            let mut program = UnixStream::connect(&path).unwrap();
+            program
+                .write_all(request(&format!("p{number}")).as_bytes())
+                .unwrap();
+            programs.push(program);
+        }
+        stand.wait_for(MOST_PROGRAMS);
+
+        // One more finds the line closed, and its request is shown to nobody.
+        let mut late = UnixStream::connect(&path).unwrap();
+        let _ = late.write_all(request("late").as_bytes());
+        assert!(closed(&mut BufReader::new(late)));
+        assert!(!stand.log().contains(&"show late".to_owned()));
+
+        // Once one of the others has gone, there is room again.
+        drop(programs.pop());
+        stand.wait_for(MOST_PROGRAMS + 1);
+        let started = Instant::now();
+        let mut again = 0;
+        while !stand
+            .log()
+            .iter()
+            .any(|entry| entry.starts_with("show again"))
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                stand.log()
+            );
+            // The room is given back a moment after the window was told.
+            let mut program = UnixStream::connect(&path).unwrap();
+            let _ = program.write_all(request(&format!("again{again}")).as_bytes());
+            again += 1;
+            std::thread::sleep(Duration::from_millis(50));
+            programs.push(program);
+        }
     }
 }

@@ -1,7 +1,10 @@
 //! Certificate signing requests: a device generates its own key, keeps the
 //! private half and sends a request for a certificate.
 
+use std::fs;
+use std::io::Read;
 use std::net::IpAddr;
+use std::path::Path;
 
 use rcgen::{SigningKey, SubjectPublicKeyInfo};
 use time::OffsetDateTime;
@@ -15,6 +18,10 @@ use crate::{Authority, Error, IssuedCertificate, LeafRequest};
 /// RSA keys below this size are refused; current platforms reject them.
 const MIN_RSA_BITS: usize = 2048;
 
+/// The largest file that is read as a request. A request with a 4096-bit
+/// RSA key and a dozen names has about two kilobytes.
+const LARGEST_REQUEST_FILE: u64 = 64 * 1024;
+
 /// A request from a device that holds its own private key.
 ///
 /// Only two things are taken from it: the public key and, as a
@@ -27,6 +34,47 @@ pub struct SigningRequest {
 }
 
 impl SigningRequest {
+    /// Reads a request from a file, in PEM or DER form, as [`Self::parse`]
+    /// does with what the file holds.
+    ///
+    /// Only an ordinary file of a size a request can have is read. The
+    /// path may come from a program: an agent names the file it wants
+    /// signed, and the file is read before the person has seen anything.
+    /// A device such as `/dev/zero` has no end, and a pipe may never say a
+    /// word. Read in whole, either would stop whoever reads it.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let unreadable =
+            |e: std::io::Error| Error::InvalidRequest(format!("{}: {e}", path.display()));
+        let fits = |metadata: fs::Metadata| {
+            if !metadata.is_file() {
+                Err(Error::InvalidRequest(format!(
+                    "{} is not an ordinary file, so it is not read as a certificate request",
+                    path.display()
+                )))
+            } else if metadata.len() > LARGEST_REQUEST_FILE {
+                Err(too_large(path))
+            } else {
+                Ok(())
+            }
+        };
+        // Asked before the file is opened: a pipe keeps whoever opens it
+        // waiting for something to be written to it.
+        fits(fs::metadata(path).map_err(unreadable)?)?;
+        let file = fs::File::open(path).map_err(unreadable)?;
+        // And asked again of what was opened, which is what is read.
+        fits(file.metadata().map_err(unreadable)?)?;
+        // A file can grow while it is read, so the reading stops by itself.
+        let mut bytes = Vec::new();
+        file.take(LARGEST_REQUEST_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        if bytes.len() as u64 > LARGEST_REQUEST_FILE {
+            return Err(too_large(path));
+        }
+        Self::parse(&bytes)
+    }
+
     /// Reads a request in PEM or DER form and checks its signature, which
     /// proves that whoever made the request holds the private key.
     pub fn parse(input: &[u8]) -> Result<Self, Error> {
@@ -84,6 +132,14 @@ impl SigningRequest {
     pub fn names(&self) -> &[String] {
         &self.names
     }
+}
+
+fn too_large(path: &Path) -> Error {
+    Error::InvalidRequest(format!(
+        "{} is too large to be a certificate request: it has more than {} KiB",
+        path.display(),
+        LARGEST_REQUEST_FILE / 1024
+    ))
 }
 
 fn general_name(name: &GeneralName<'_>) -> Option<String> {

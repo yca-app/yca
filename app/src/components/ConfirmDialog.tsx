@@ -104,8 +104,10 @@ export function ConfirmDialog({ open, onOpenChange, asked, onDone, onBusy }: Pro
           nothing, where they would have pressed Cancel for a person who
           meant yes, or the red button for one who was typing elsewhere
           when a program's question came up. */}
+      {/* No taller than the window: with many names, the buttons stay
+          within reach by scrolling. */}
       <DialogContent
-        className="sm:max-w-[calc(28rem+6px)]"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[calc(28rem+6px)]"
         showCloseButton={!busy}
         onInteractOutside={(event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {

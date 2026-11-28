@@ -1,6 +1,7 @@
 //! Revocation lists and signing requests, checked with in-memory keys and,
 //! where available, with the `openssl` command-line tool.
 
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
@@ -517,6 +518,82 @@ fn a_device_request_yields_a_certificate_for_the_devices_own_key() {
     assert_eq!(
         SigningRequest::parse(&der).unwrap().names(),
         request.names()
+    );
+}
+
+#[test]
+fn a_request_is_read_from_an_ordinary_file_of_a_size_it_can_have() {
+    let dir = tempfile::tempdir().unwrap();
+    let wanted = rcgen::CertificateParams::new(vec!["switch.example".to_owned()]).unwrap();
+    let request = wanted.serialize_request(&key()).unwrap();
+
+    // A request as a device writes it, in either form.
+    let pem = dir.path().join("switch.csr");
+    fs::write(&pem, request.pem().unwrap()).unwrap();
+    assert_eq!(
+        SigningRequest::read(&pem).unwrap().names(),
+        ["switch.example"]
+    );
+    let der = dir.path().join("switch.der");
+    fs::write(&der, request.der()).unwrap();
+    assert_eq!(
+        SigningRequest::read(&der).unwrap().names(),
+        ["switch.example"]
+    );
+
+    let refused = |path: &Path| match SigningRequest::read(path) {
+        Err(Error::InvalidRequest(why)) => why,
+        other => panic!("{} was read: {other:?}", path.display()),
+    };
+    // A file with no end to it is not read to its end. A megabyte stands
+    // in for one: it is refused by its size, and nothing but its
+    // beginning would have been read of one that grew meanwhile.
+    let endless = dir.path().join("endless.csr");
+    fs::File::create(&endless)
+        .unwrap()
+        .set_len(1024 * 1024)
+        .unwrap();
+    assert!(refused(&endless).contains("too large"));
+    // One byte more than a request may have is too much, the most it may
+    // have is not: that file is read and found to be no request.
+    let brim = dir.path().join("brim.csr");
+    fs::File::create(&brim).unwrap().set_len(64 * 1024).unwrap();
+    assert!(refused(&brim).contains("not a certificate request"));
+    fs::File::create(&brim)
+        .unwrap()
+        .set_len(64 * 1024 + 1)
+        .unwrap();
+    assert!(refused(&brim).contains("too large"));
+
+    // A device is no file to read a request from. `/dev/null` stands in
+    // for `/dev/zero`, which has no end.
+    assert!(refused(Path::new("/dev/null")).contains("not an ordinary file"));
+    assert!(refused(dir.path()).contains("not an ordinary file"));
+    // Nor is what is not there.
+    assert!(refused(&dir.path().join("nothing.csr")).contains("nothing.csr"));
+}
+
+#[test]
+fn a_pipe_is_not_waited_on_for_a_request() {
+    // Whoever opens a pipe to read waits until somebody writes to it. An
+    // agent that named one as its request would have the app wait for
+    // good, before the person saw anything.
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("request.pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+
+    let (tell, told) = std::sync::mpsc::channel();
+    let path = pipe.clone();
+    std::thread::spawn(move || tell.send(SigningRequest::read(&path)));
+    // Refused at once. If it were read, this would wait, and the test
+    // says so instead of waiting along.
+    let answer = told
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the pipe is being waited on");
+    assert!(
+        matches!(&answer, Err(Error::InvalidRequest(why)) if why.contains("not an ordinary file")),
+        "{answer:?}"
     );
 }
 

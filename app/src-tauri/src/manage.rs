@@ -3,8 +3,6 @@
 //! certificate's files again in another form, revoke one, delete one from
 //! the list, and sign the revocation list.
 
-use std::fs;
-
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use time::OffsetDateTime;
@@ -154,8 +152,9 @@ pub struct RequestView {
 /// a request or whose signature does not hold.
 #[tauri::command(async)]
 pub fn read_request(path: String) -> Result<RequestView, String> {
-    let bytes = fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-    let request = SigningRequest::parse(&bytes).map_err(|e| e.to_string())?;
+    // The path may be one a program named. Only an ordinary file of a size
+    // a request can have is read: see `SigningRequest::read`.
+    let request = SigningRequest::read(&path).map_err(|e| e.to_string())?;
     Ok(RequestView {
         names: request.names().to_vec(),
     })
@@ -210,9 +209,7 @@ fn sign_csr(app: &AppHandle, request: SignRequest) -> Result<Issued, Failure> {
             "a .p12 file holds the private key, which stays in the device that made the request",
         ));
     }
-    let bytes =
-        fs::read(&request.csr_path).map_err(|e| other(format!("{}: {e}", request.csr_path)))?;
-    let signing_request = SigningRequest::parse(&bytes)?;
+    let signing_request = SigningRequest::read(&request.csr_path)?;
     let mut store = Store::open(&request.pki_path)?;
     let role = if request.sign_with_root {
         CaRole::Root
@@ -444,6 +441,8 @@ fn sign_list(app: &AppHandle, request: ListRequest) -> Result<ListSigned, Failur
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -453,6 +452,25 @@ mod tests {
         fs::write(&path, "not a certificate request").unwrap();
         assert!(read_request(path.to_string_lossy().into_owned()).is_err());
         assert!(read_request("/nowhere/at/all.csr".to_owned()).is_err());
+    }
+
+    #[test]
+    fn what_a_program_names_as_a_request_is_not_read_without_end() {
+        // An agent names the file, and it is read before the person has
+        // seen anything. A device is not read at all, where `/dev/null`
+        // stands in for `/dev/zero`, which has no end; and a file larger
+        // than a request can be is refused by its size.
+        let said = read_request("/dev/null".to_owned()).unwrap_err();
+        assert!(said.contains("not an ordinary file"), "{said}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("endless.csr");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(1024 * 1024)
+            .unwrap();
+        let said = read_request(path.to_string_lossy().into_owned()).unwrap_err();
+        assert!(said.contains("too large"), "{said}");
     }
 
     #[test]

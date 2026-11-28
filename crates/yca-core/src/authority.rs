@@ -300,7 +300,45 @@ fn lone_common_name(certificate: &X509Certificate<'_>) -> Option<String> {
     {
         return None;
     }
-    only.as_str().ok().map(str::to_owned)
+    text_of(only)
+}
+
+/// The text of a part of a name, in whichever of the string types it was
+/// written. The parser reads four of them as text; a root from another
+/// tool may have its name in one of the others, and whoever compares
+/// names of certificates compares the text, not how it was written.
+fn text_of(part: &x509_parser::x509::AttributeTypeAndValue<'_>) -> Option<String> {
+    use x509_parser::asn1_rs::Tag;
+
+    if let Ok(text) = part.as_str() {
+        return Some(text.to_owned());
+    }
+    let bytes = part.as_slice();
+    match part.attr_value().tag() {
+        // UCS-2, two bytes to a character, the high one first.
+        Tag::BmpString if bytes.len().is_multiple_of(2) => char::decode_utf16(
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair)),
+        )
+        .collect::<Result<String, _>>()
+        .ok(),
+        // UCS-4, four bytes to a character, the high one first.
+        Tag::UniversalString if bytes.len().is_multiple_of(4) => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|four| char::from_u32(u32::from_be_bytes(*four)))
+            .collect(),
+        // One byte to a character. What tools write as T.61 is in
+        // practice Latin-1, and a visible string is ASCII.
+        Tag::TeletexString | Tag::VisibleString => {
+            Some(bytes.iter().map(|&byte| char::from(byte)).collect())
+        }
+        _ => None,
+    }
 }
 
 /// Whether two names are one name to whoever compares names of

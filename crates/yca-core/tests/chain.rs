@@ -356,6 +356,55 @@ fn an_issuing_ca_cannot_have_the_name_of_its_root() {
 }
 
 #[test]
+fn a_root_named_in_another_string_type_has_its_name_all_the_same() {
+    use rcgen::string::{BmpString, TeletexString, UniversalString};
+    use rcgen::{BasicConstraints, DnType, DnValue, IsCa, KeyUsagePurpose};
+
+    // A root from another tool, whose name was written in one of the
+    // string types the parser does not read as text. Whoever compares
+    // names compares the text: an issuing CA of the same name would be
+    // taken for a root of its own all the same.
+    let at = now();
+    for written in [
+        DnValue::BmpString(BmpString::try_from("Old Root CA").unwrap()),
+        DnValue::UniversalString(UniversalString::try_from("Old Root CA").unwrap()),
+        DnValue::TeletexString(TeletexString::try_from("Old Root CA").unwrap()),
+    ] {
+        let key = ec_key();
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params
+            .distinguished_name
+            .push(DnType::CommonName, written.clone());
+        params.not_before = at - Duration::minutes(5);
+        params.not_after = at + Duration::days(3650);
+        let der = params.self_signed(&key).unwrap().der().to_vec();
+        // The parser itself has no text for it.
+        assert!(
+            parse(&der)
+                .subject()
+                .iter_common_name()
+                .next()
+                .unwrap()
+                .as_str()
+                .is_err()
+        );
+
+        for name in ["Old Root CA", "old  root ca"] {
+            assert!(
+                matches!(
+                    yca_core::issuing_ca_fits(&der, name, at),
+                    Err(Error::InvalidRequest(_))
+                ),
+                "{written:?}, {name:?}"
+            );
+        }
+        yca_core::issuing_ca_fits(&der, "Old Issuing CA", at).unwrap();
+    }
+}
+
+#[test]
 fn a_root_with_more_to_its_name_shares_no_name_with_a_ca_below_it() {
     // A root from another tool, named by more than a common name. A CA
     // yca makes below it has a common name and nothing else, so the two

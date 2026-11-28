@@ -1331,12 +1331,17 @@ fn reissue(
 ) -> Result<()> {
     let mut store = Store::open(dir)?;
     let old: Record = store.find(serial)?.clone();
-    let names = if names.is_empty() {
-        old.names.clone()
-    } else {
-        names
-    };
-    let mut request = LeafRequest::for_profile(old.profile, &names)?;
+    let renewing = names.is_empty();
+    let names = if renewing { old.names.clone() } else { names };
+    // A renewal keeps names that may have been taken before they were
+    // checked; then it says where they can be changed.
+    let mut request = LeafRequest::for_profile(old.profile, &names).map_err(|e| match e {
+        Error::InvalidRequest(why) if renewing => anyhow!(
+            "{}. A renewal keeps the names; give the certificate others with --name",
+            why.trim_end_matches('.')
+        ),
+        e => e.into(),
+    })?;
     if let Some(days) = days {
         request = request.valid_for(Duration::days(days.into()))?;
     }

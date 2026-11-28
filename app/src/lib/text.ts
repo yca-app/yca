@@ -226,6 +226,7 @@ export const t = {
       `The workspace has no certificate with the serial number ${serial}, or more than one that begins with it.`,
     revoked: "A revoked certificate is not issued again.",
     noIssuing: "This workspace has no issuing CA.",
+    noDays: "A certificate is valid for 1 day at least.",
     noRoom: "The root CA of this workspace allows no CA below it, so it cannot get an issuing CA.",
     // A workspace that a program asks to be started from the YubiKeys.
     noFolder: "Name the folder the workspace is to go into, as a full path.",
@@ -521,6 +522,10 @@ export const t = {
   renewTitle: "Renew certificate",
   renewAbout:
     "This issues a new certificate for the same key and the same names. The device keeps its private key.",
+  // After why a name of the certificate cannot be signed again; `change`
+  // is the item in its menu that gives it other names.
+  renewKeepsNames: (change: string) =>
+    `A renewal keeps the names; give the certificate others with ${change} in its menu.`,
   changeNamesTitle: {
     server: "Change host name or IP address",
     client: "Change name or e-mail address",
@@ -668,11 +673,11 @@ export const t = {
   validityDays: (days: number) =>
     days === 1
       ? "1 day"
-      : days % 365 !== 0
+      : days === 0 || days % 365 !== 0
         ? `${days.toLocaleString("en")} days`
         : days === 365
           ? "1 year"
-          : `${days / 365} years`,
+          : `${(days / 365).toLocaleString("en")} years`,
   validityHintServer:
     "As long as possible is 825 days: browsers and Apple devices refuse a server certificate that is valid for longer.",
   validityHintOther: (date: string) =>

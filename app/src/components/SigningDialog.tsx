@@ -181,6 +181,15 @@ export function SigningDialog({
   onTrust,
 }: Props) {
   const [step, setStep] = useState<Step>("kind");
+  // Counts the dialog's openings and every move from one step to another.
+  // What was still on its way for an earlier one is dropped when it
+  // arrives: the reading of a request file, the check of the names. It
+  // would land on another step, or in the dialog of another request.
+  const round = useRef(0);
+  const goTo = (next: Step) => {
+    round.current += 1;
+    setStep(next);
+  };
   const [chosenProfile, setProfile] = useState<Profile>("tls-server");
   const [names, setNames] = useState("");
   const [files, setFiles] = useState<Files>("fullchain");
@@ -202,6 +211,9 @@ export function SigningDialog({
   // hold another request by the time the PIN is typed.
   const [requestPath, setRequestPath] = useState<string | null>(null);
   const [requestRead, setRequestRead] = useState<ReadRequest | null>(null);
+  // A request file is being chosen or read; the dialog goes on without it
+  // only once it is there or given up.
+  const [reading, setReading] = useState(false);
   const [pin, setPin] = useState("");
   const [touching, setTouching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -210,7 +222,7 @@ export function SigningDialog({
   // Every time the dialog opens it starts from scratch.
   useEffect(() => {
     if (!open) return;
-    setStep(firstStep(task));
+    goTo(firstStep(task));
     setNames(earlier(task)?.names.join(", ") ?? "");
     setPassword("");
     setPasswordRepeat("");
@@ -224,6 +236,7 @@ export function SigningDialog({
     setGroup(task.kind === "new" ? (task.group ?? null) : null);
     setRequestPath(null);
     setRequestRead(null);
+    setReading(false);
     setPin("");
     setTouching(false);
     setError(null);
@@ -237,7 +250,25 @@ export function SigningDialog({
       setFiles(asked.files ?? usualFiles[asked.profile]);
     }
     if (asked.names && asked.names.length > 0) setNames(asked.names.join(", "));
-    if (asked.days !== undefined) setDays(asked.days);
+    if (asked.days !== undefined) {
+      // A length that cannot be had is shown as what it gives: a web
+      // server's certificate ends after 825 days, and none outlives its CA.
+      const old = earlier(task);
+      const signedBy =
+        old !== null
+          ? old.issuedBy === "root"
+            ? pki.root
+            : pki.issuing
+          : asked.signWithRoot || pki.issuing === null
+            ? pki.root
+            : pki.issuing;
+      const ends = Date.now() + (asked.days ?? 0) * 86_400_000;
+      const longest =
+        asked.days === null ||
+        ((old?.profile ?? asked.profile) === "tls-server" && asked.days >= 825) ||
+        (signedBy !== null && ends >= Date.parse(signedBy.notAfter));
+      setDays(longest ? null : asked.days);
+    }
     if (asked.key) setKeyKind(asked.key);
     setP12Compatible(asked.p12Compatible ?? false);
     setSignWithRoot(asked.signWithRoot ?? false);
@@ -345,16 +376,21 @@ export function SigningDialog({
   /** Takes a device's request file: the names it asks for are offered,
    *  and what is certified is whatever stands in the field afterwards. */
   async function chooseRequest() {
-    const path = await api.pickRequestFile(t.requestPick);
-    if (!path) return;
+    const at = round.current;
+    setReading(true);
     try {
+      const path = await api.pickRequestFile(t.requestPick);
+      if (!path || round.current !== at) return;
       const read = await api.readRequest(path);
+      if (round.current !== at) return;
       setRequestPath(path);
       setRequestRead(read);
       if (read.names.length > 0) setNames(read.names.join(", "));
       setError(null);
     } catch (reason) {
-      setError(String(reason));
+      if (round.current === at) setError(String(reason));
+    } finally {
+      if (round.current === at) setReading(false);
     }
   }
 
@@ -364,11 +400,13 @@ export function SigningDialog({
     setSignWithRoot(false);
     // What can be asked for depends on what the certificate is for.
     setDays(null);
-    setStep("details");
+    // A name refused for one purpose may do for another.
+    setError(null);
+    goTo("details");
   }
 
   async function sign() {
-    setStep("signing");
+    goTo("signing");
     onProgress?.("signing");
     setTouching(false);
     setError(null);
@@ -475,7 +513,7 @@ export function SigningDialog({
         });
       }
       setPin("");
-      setStep("done");
+      goTo("done");
       onProgress?.("done");
       onSigned();
     } catch (reason) {
@@ -487,7 +525,7 @@ export function SigningDialog({
       // A revocation list has no step before the PIN to go back to. A
       // wrong password for the file is told where it is typed; the
       // YubiKey was not asked for anything.
-      setStep(
+      goTo(
         (failure.kind === "key-missing" && task.kind !== "list") ||
           failure.kind === "wrong-password"
           ? "details"
@@ -604,20 +642,29 @@ export function SigningDialog({
             className="flex flex-col gap-5"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!detailsOk || !signerConnected) return;
+              if (!detailsOk || !signerConnected || reading) return;
+              const at = round.current;
               void (async () => {
                 // A name that no certificate for this purpose can hold is
-                // said here, where it was typed, not after the PIN.
-                if (task.kind !== "renew") {
-                  try {
-                    await api.checkNames(profile, nameList);
-                  } catch (reason) {
-                    setError(String(reason));
-                    return;
-                  }
+                // said here, where it was typed, not after the PIN. A
+                // renewal keeps names that were taken before they were
+                // checked, and says where they can be changed.
+                try {
+                  await api.checkNames(profile, finalNames);
+                } catch (reason) {
+                  if (round.current !== at) return;
+                  setError(
+                    task.kind === "renew"
+                      ? `${String(reason).replace(/\.$/, "")}. ${t.renewKeepsNames(
+                          t.changeNames[isServer(profile) ? "server" : "client"],
+                        )}`
+                      : String(reason),
+                  );
+                  return;
                 }
+                if (round.current !== at) return;
                 setError(null);
-                setStep("pin");
+                goTo("pin");
               })();
             }}
           >
@@ -1008,7 +1055,14 @@ export function SigningDialog({
             {step === "details" && (
               <>
                 {task.kind === "new" ? (
-                  <Button variant="ghost" className="mr-auto" onClick={() => setStep("kind")}>
+                  <Button
+                    variant="ghost"
+                    className="mr-auto"
+                    onClick={() => {
+                      setError(null);
+                      goTo("kind");
+                    }}
+                  >
                     <ArrowLeft />
                     {t.back}
                   </Button>
@@ -1017,7 +1071,11 @@ export function SigningDialog({
                     {t.cancel}
                   </Button>
                 )}
-                <Button type="submit" form="details" disabled={!detailsOk || !signerConnected}>
+                <Button
+                  type="submit"
+                  form="details"
+                  disabled={!detailsOk || !signerConnected || reading}
+                >
                   {t.next}
                 </Button>
               </>
@@ -1029,7 +1087,7 @@ export function SigningDialog({
                     {t.cancel}
                   </Button>
                 ) : (
-                  <Button variant="ghost" className="mr-auto" onClick={() => setStep("details")}>
+                  <Button variant="ghost" className="mr-auto" onClick={() => goTo("details")}>
                     <ArrowLeft />
                     {t.back}
                   </Button>

@@ -498,6 +498,7 @@ export default function App() {
     };
     // Everything that can be wrong with it is found out before anything
     // on the screen moves.
+    if ("days" in wanted && wanted.days === 0) return failed(t.agent.noDays);
     let show: () => void;
     switch (wanted.kind) {
       case "setup":

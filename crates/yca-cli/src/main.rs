@@ -1752,6 +1752,9 @@ fn init_issuing(
         .ca
         .as_ref()
         .expect("select_ca returns a key with a CA");
+    // Whether this root can sign a CA of that name is settled before a PIN
+    // is asked for, and before the YubiKey of the new CA is written to.
+    yca_core::issuing_ca_fits(&root_ca.certificate_der, name, OffsetDateTime::now_utc())?;
     let mut store = store.map(Store::open).transpose()?;
     if let Some(store) = &store
         && store.ca_certificate_der(CaRole::Root)? != root_ca.certificate_der

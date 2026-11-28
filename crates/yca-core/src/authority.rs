@@ -89,7 +89,7 @@ impl<S: SigningKey> Authority<S> {
         key: K,
         now: OffsetDateTime,
     ) -> Result<Authority<K>, Error> {
-        self.ensure_not_expired(now)?;
+        issuing_ca_fits(&self.cert_der, name, now)?;
         let mut params = ca_params(
             name,
             BasicConstraints::Constrained(0),
@@ -207,6 +207,68 @@ impl<S: SigningKey> Authority<S> {
         }
         Ok(())
     }
+}
+
+/// Whether the CA with this certificate can sign a new issuing CA called
+/// `name` at this moment: whether what [`Authority::create_issuing`] would
+/// make of it is a CA that works.
+///
+/// It takes the certificate alone, so that it can be asked before anything
+/// is made for the new CA. On a YubiKey that is its key, which takes the
+/// place of whatever the slot held, and before that the PIN and PUK a new
+/// YubiKey is given. A refusal after those is one CA too late.
+pub fn issuing_ca_fits(
+    root_certificate_der: &[u8],
+    name: &str,
+    now: OffsetDateTime,
+) -> Result<(), Error> {
+    let (_, root) =
+        X509Certificate::from_der(root_certificate_der).map_err(|e| Error::Parse(e.to_string()))?;
+    if now >= root.validity().not_after.to_datetime() {
+        return Err(Error::CaExpired);
+    }
+    // A certificate is found under its CA by that CA's name, and a CA
+    // whose own name is the name of the one that signed it is taken for a
+    // root, by devices and by yca alike. Under the name of its root, the
+    // new CA would be a second root nobody trusts, and every certificate
+    // it signed would be looked for under the real one.
+    if lone_common_name(&root)
+        .is_some_and(|root_name| same_name(&root_name, name) && !name.trim().is_empty())
+    {
+        return Err(Error::InvalidRequest(format!(
+            "an issuing CA cannot have the name of its root CA, \"{}\": devices find the CA \
+             of a certificate by its name. Choose another name",
+            name.trim()
+        )));
+    }
+    Ok(())
+}
+
+/// The name of a CA whose whole name is a common name, as yca makes them.
+/// `None` for one that has more to its name: nothing yca makes can then
+/// be called the same.
+fn lone_common_name(certificate: &X509Certificate<'_>) -> Option<String> {
+    let mut parts = certificate.subject().iter().flat_map(|part| part.iter());
+    let only = parts.next()?;
+    if parts.next().is_some()
+        || only.attr_type() != &x509_parser::oid_registry::OID_X509_COMMON_NAME
+    {
+        return None;
+    }
+    only.as_str().ok().map(str::to_owned)
+}
+
+/// Whether two names are one name to whoever compares names of
+/// certificates: without regard to upper and lower case, or to how many
+/// spaces stand where.
+fn same_name(one: &str, other: &str) -> bool {
+    let plain = |name: &str| {
+        name.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    plain(one) == plain(other)
 }
 
 /// An end-entity certificate together with what its holder has to present

@@ -16,7 +16,7 @@ use crate::device::{
     release,
 };
 use crate::signer::{checked_pin, not_the_last_attempt, open_device};
-use crate::{Authority, Error, SigningKey, Turn, YubiKeySigner};
+use crate::{Authority, Error, SigningKey, Turn, YubiKeySigner, issuing_ca_fits};
 
 /// Key type for a new CA key generated inside a YubiKey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -135,8 +135,9 @@ impl Authority<YubiKeySigner> {
         now: OffsetDateTime,
         before_signing: impl FnOnce(),
     ) -> Result<(Self, Option<Attestation>), Error> {
-        // Before anything is generated: a root that cannot sign any more.
-        root.ensure_not_expired(now)?;
+        // Before anything is generated: a root that cannot sign any more,
+        // or a new CA that could not work under it.
+        issuing_ca_fits(root.certificate_der(), issuing.name, now)?;
         let signer = new_ca_key(serial, pin, issuing)?;
         before_signing();
         let finish = || -> Result<(Vec<u8>, Option<Attestation>), Error> {

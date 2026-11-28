@@ -310,6 +310,84 @@ fn load_reopens_a_stored_ca() {
 }
 
 #[test]
+fn an_issuing_ca_cannot_have_the_name_of_its_root() {
+    let at = now();
+    let root = Authority::create_root("Home Root CA", ec_key(), at).unwrap();
+
+    // The same name, however it is typed: whoever compares the names of
+    // certificates does not tell upper case from lower, or one space from
+    // two. A CA called like the one that signed it is taken for a root.
+    for name in [
+        "Home Root CA",
+        " Home Root CA ",
+        "home root ca",
+        "Home  Root   CA",
+    ] {
+        let refused = root.create_issuing(name, ec_key(), at);
+        assert!(
+            matches!(&refused, Err(Error::InvalidRequest(why)) if why.contains("cannot have the name of its root")),
+            "{name:?}: {:?}",
+            refused.err()
+        );
+        // And asked before a key is made for it, with the certificate
+        // of the root alone.
+        assert!(matches!(
+            yca_core::issuing_ca_fits(root.certificate_der(), name, at),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    // Any other name is its own.
+    yca_core::issuing_ca_fits(root.certificate_der(), "Home Root CA 2", at).unwrap();
+    let issuing = root
+        .create_issuing("Home Issuing CA", ec_key(), at)
+        .unwrap();
+    assert!(!issuing.is_root());
+    // A root that can sign no more is told apart from a name that will
+    // not do.
+    assert!(matches!(
+        yca_core::issuing_ca_fits(
+            root.certificate_der(),
+            "Home Issuing CA",
+            root.not_after() + Duration::days(1)
+        ),
+        Err(Error::CaExpired)
+    ));
+}
+
+#[test]
+fn a_root_with_more_to_its_name_shares_no_name_with_a_ca_below_it() {
+    // A root from another tool, named by more than a common name. A CA
+    // yca makes below it has a common name and nothing else, so the two
+    // names differ even where the common names are the same.
+    let at = now();
+    let key = ec_key();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(1));
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    params
+        .distinguished_name
+        .push(rcgen::DnType::OrganizationName, "Example Ltd");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Example CA");
+    params.not_before = at - Duration::minutes(5);
+    params.not_after = at + Duration::days(3650);
+    let certificate = params.self_signed(&key).unwrap();
+    let root = Authority::load(certificate.der(), key).unwrap();
+    assert!(root.is_root());
+
+    let issuing = root.create_issuing("Example CA", ec_key(), at).unwrap();
+    assert!(!issuing.is_root());
+    parse(issuing.certificate_der())
+        .verify_signature(Some(parse(root.certificate_der()).public_key()))
+        .unwrap();
+}
+
+#[test]
 fn an_expired_ca_issues_nothing() {
     let at = now();
     let (root, issuing) = two_tier(ec_key, at);

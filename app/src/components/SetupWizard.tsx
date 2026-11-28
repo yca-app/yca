@@ -87,11 +87,20 @@ export function SetupWizard({ devices, workspace, onCancel, onCreated }: Props) 
   const rootOfStep = rootKey ?? (rootSerial === null ? undefined : seen.get(rootSerial));
   const issuingOfStep =
     issuingKey ?? (issuingSerial === null ? undefined : seen.get(issuingSerial));
+  // A CA that is called like the one that signed it is taken for a root,
+  // by devices and by the app, so the issuing CA needs a name of its own.
+  // Names are compared as the names of certificates are: without regard
+  // to upper and lower case, or to how many spaces stand where.
+  const sameNames =
+    !alone && issuingName.trim() !== "" && plainName(issuingName) === plainName(rootName);
   const keysOk =
     rootName.trim() !== "" &&
     rootKey !== undefined &&
     (alone ||
-      (issuingName.trim() !== "" && issuingKey !== undefined && issuingSerial !== rootSerial));
+      (issuingName.trim() !== "" &&
+        !sameNames &&
+        issuingKey !== undefined &&
+        issuingSerial !== rootSerial));
 
   // Adding to a workspace takes two steps: the key, then the making.
   const stepNumber = workspace
@@ -205,6 +214,11 @@ export function SetupWizard({ devices, workspace, onCancel, onCreated }: Props) 
                 </span>
               </label>
             )}
+            {sameNames && (
+              <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">
+                {t.createSameNames}
+              </p>
+            )}
             {/* The root has to be there to sign. */}
             {devices !== null && rootKey === undefined && (
               <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">
@@ -255,6 +269,11 @@ export function SetupWizard({ devices, workspace, onCancel, onCreated }: Props) 
                 />
               )}
             </div>
+            {sameNames && (
+              <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">
+                {t.createSameNames}
+              </p>
+            )}
             {!alone && keys.length < 2 && (
               <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">{t.createNeedTwo}</p>
             )}
@@ -353,6 +372,11 @@ export function SetupWizard({ devices, workspace, onCancel, onCreated }: Props) 
       </div>
     </div>
   );
+}
+
+/** A name as it counts when the names of certificates are compared. */
+function plainName(name: string): string {
+  return name.trim().split(/\s+/).join(" ").toLowerCase();
 }
 
 /** Every YubiKey that was connected since the wizard came up, as it was

@@ -76,6 +76,7 @@ export const t = {
   createIssuingName: "Home Issuing CA",
   createKey: "YubiKey",
   createNeedTwo: "Connect both YubiKeys to go on.",
+  createSameNames: "The root CA and the issuing CA need different names.",
   createTaken: "Chosen for the other CA",
   // Short, beside the key's serial number; in full when pointed at.
   firmware: (version: string) => `fw ${version}`,

@@ -200,6 +200,9 @@ fn make_issuing(
     root_serial: u32,
     key: &KeySetup,
 ) -> Result<Authority<YubiKeySigner>, Failure> {
+    // Whether the root can sign a CA of that name is settled before the
+    // YubiKey of the new CA is given so much as a PIN.
+    yca_core::issuing_ca_fits(root.certificate_der(), &key.name, OffsetDateTime::now_utc())?;
     let pin = ready_key(key)?;
     let (issuing, _) = Authority::create_issuing_on_yubikey(
         root,

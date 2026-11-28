@@ -21,7 +21,7 @@ mod store;
 mod turn;
 pub mod view;
 
-pub use authority::{Authority, IssuedCertificate};
+pub use authority::{Authority, IssuedCertificate, issuing_ca_fits};
 pub use csr::SigningRequest;
 pub use error::Error;
 pub use export::{

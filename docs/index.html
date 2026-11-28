@@ -1,0 +1,408 @@
+<!doctype html>
+<!--
+  The website of CA for YubiKey. GitHub Pages serves this folder from the
+  main branch as it is: no build, nothing loaded from anywhere else.
+
+  What it says is taken from README.md and SECURITY.md, word for word where
+  it can be. When those change, this page follows.
+
+  Sizes are whole pixels. The screenshots are 1392 by 912 at their natural
+  size, so they are shown at a width that is a multiple of 29, which gives
+  a height in whole pixels too: 1160 by 760.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CA for YubiKey</title>
+<meta name="description" content="A small macOS app for running your own certificate authority: TLS certificates for the web interfaces of your devices, IPsec certificates for your VPN. The private keys of the CA are made inside YubiKeys and never leave them.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="CA for YubiKey">
+<meta property="og:description" content="A small macOS app for running your own certificate authority, with the CA keys kept on YubiKeys.">
+<meta property="og:url" content="https://yca-app.github.io/yca/">
+<meta property="og:image" content="https://yca-app.github.io/yca/screenshots/main-light.png">
+<link rel="icon" href="app-icon.svg" type="image/svg+xml">
+<link rel="icon" href="app-icon.png" type="image/png" sizes="256x256">
+<link rel="apple-touch-icon" href="app-icon.png">
+<style>
+  /* The colours of the app itself, light and dark, as app/src/index.css
+     has them. */
+  :root {
+    color-scheme: light dark;
+    --bg: oklch(1 0 0);
+    --fg: oklch(0.145 0 0);
+    --muted: oklch(0.556 0 0);
+    --panel: oklch(0.97 0 0);
+    --border: oklch(0.922 0 0);
+    --primary: oklch(0.55 0.19 257);
+    --primary-hover: oklch(0.5 0.19 257);
+    --on-primary: oklch(0.99 0 0);
+    --green: oklch(0.596 0.145 163.225);
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: oklch(0.185 0.004 257);
+      --fg: oklch(0.985 0 0);
+      --muted: oklch(0.708 0 0);
+      --panel: oklch(0.225 0.004 257);
+      --border: oklch(1 0 0 / 10%);
+      --primary: oklch(0.64 0.17 257);
+      --primary-hover: oklch(0.69 0.17 257);
+      --green: oklch(0.765 0.177 163.223);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 17px/26px var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--primary); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  strong { font-weight: 600; }
+  /* Code in a sentence takes no height of its own: a line with it is as
+     high as any other. */
+  code {
+    font: 15px/0 var(--mono);
+    background: var(--panel);
+    border-radius: 4px;
+    padding: 1px 5px;
+    white-space: nowrap;
+  }
+  /* A path is long enough to have to break on a phone. */
+  code.path { white-space: normal; overflow-wrap: anywhere; }
+  pre {
+    margin: 16px 0 0;
+    padding: 16px 20px;
+    font: 14px/22px var(--mono);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow-x: auto;
+  }
+  pre code { font: inherit; line-height: inherit; background: none; padding: 0; border-radius: 0; }
+  /* Wide enough for the command to set up an agent, on one line. */
+  @media (min-width: 840px) {
+    .text pre { margin-left: -40px; margin-right: -40px; }
+  }
+
+  /* The bar at the top. */
+  .top {
+    max-width: 1208px;
+    height: 64px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .brand:hover { text-decoration: none; }
+  .brand img { width: 32px; height: 32px; }
+  .top nav { display: flex; gap: 24px; font-size: 15px; line-height: 20px; }
+  .top nav a { color: var(--muted); }
+  .top nav a:hover { color: var(--fg); text-decoration: none; }
+
+  /* What the app is, and where to get it. */
+  .hero { padding: 48px 24px 0; text-align: center; }
+  .hero .icon { display: block; width: 128px; height: 128px; margin: 0 auto; }
+  h1 {
+    margin: 8px 0 0;
+    font: 700 56px/64px var(--display);
+    letter-spacing: -1px;
+  }
+  .lead { max-width: 760px; margin: 20px auto 0; font-size: 21px; line-height: 32px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px; }
+  .button {
+    display: inline-flex;
+    align-items: center;
+    height: 44px;
+    padding: 0 22px;
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .button:hover { text-decoration: none; background: var(--panel); }
+  .button.primary { border-color: transparent; background: var(--primary); color: var(--on-primary); }
+  .button.primary:hover { background: var(--primary-hover); }
+  .fine { margin: 16px 0 0; font-size: 14px; line-height: 20px; color: var(--muted); }
+
+  /* A screenshot: the window in its frame, with room for its shadow. */
+  .shot {
+    display: block;
+    box-sizing: content-box;
+    max-width: 1160px;
+    margin: 32px auto 0;
+    padding: 0 24px;
+  }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  section { padding: 96px 24px 0; }
+  h2 {
+    margin: 0;
+    text-align: center;
+    font: 700 36px/44px var(--display);
+    letter-spacing: -0.5px;
+  }
+  h3 { margin: 32px 0 0; font-size: 21px; line-height: 28px; font-weight: 600; }
+  .text { max-width: 680px; margin: 0 auto; }
+  .text p { margin: 16px 0 0; }
+  .text ul { margin: 16px 0 0; padding-left: 22px; }
+  .text li + li { margin-top: 10px; }
+  h2 + .text, h2 + .text > :first-child { margin-top: 24px; }
+
+  .intro { padding-top: 48px; }
+  .intro p { margin: 0; text-align: center; font-size: 19px; line-height: 30px; color: var(--muted); }
+
+  /* What it does, in two columns, read down the first and then the
+     second: the items differ too much in length to stand in rows. */
+  .features {
+    columns: 2;
+    column-gap: 48px;
+    max-width: 1044px;
+    margin: 40px auto 0;
+    padding: 0;
+    list-style: none;
+  }
+  .features li { position: relative; padding-left: 22px; break-inside: avoid; }
+  .features li + li { margin-top: 28px; }
+  .features li::before {
+    content: "";
+    position: absolute;
+    top: 10px;
+    left: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--green);
+  }
+  /* Wide enough for its sentence to fit on one line. */
+  .callout {
+    max-width: 760px;
+    margin: 48px auto 0;
+    padding: 16px 24px;
+    text-align: center;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+
+  .looks .text + .shot { margin-top: 24px; }
+  .looks .shot + .text { margin-top: 56px; }
+
+  footer { margin-top: 120px; border-top: 1px solid var(--border); }
+  footer .inner {
+    max-width: 1208px;
+    margin: 0 auto;
+    padding: 32px 24px 48px;
+    display: grid;
+    gap: 12px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--muted);
+  }
+  footer p { margin: 0; }
+  footer nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+  footer a { color: var(--muted); }
+  footer a:hover { color: var(--fg); }
+
+  @media (max-width: 760px) {
+    .features { columns: 1; }
+  }
+  @media (max-width: 600px) {
+    .top, .hero, section, .shot, footer .inner { padding-left: 16px; padding-right: 16px; }
+    .hero { padding-top: 32px; }
+    .hero .icon { width: 96px; height: 96px; }
+    h1 { font-size: 40px; line-height: 48px; }
+    .lead { font-size: 19px; line-height: 28px; }
+    h2 { font-size: 28px; line-height: 36px; }
+    section { padding-top: 72px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="./"><img src="app-icon.svg" alt="" width="32" height="32">CA for YubiKey</a>
+  <nav aria-label="Project">
+    <a href="#installing">Download</a>
+    <a href="https://github.com/yca-app/yca">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="hero">
+    <img class="icon" src="app-icon.svg" alt="" width="128" height="128">
+    <h1>CA for YubiKey</h1>
+    <p class="lead">A small macOS app for running your own certificate authority: TLS certificates for the web interfaces of your devices, IPsec certificates for your VPN. The private keys of the CA are made inside YubiKeys and never leave them.</p>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/yca-app/yca/releases/latest">Download</a>
+      <a class="button" href="https://github.com/yca-app/yca">Source code</a>
+    </div>
+    <p class="fine">It runs on Macs with Apple silicon and macOS 13.3 or newer. It is free software under the GNU General Public License.</p>
+  </div>
+
+  <picture class="shot">
+    <source media="(prefers-color-scheme: dark)" srcset="screenshots/main-dark.png">
+    <img src="screenshots/main-light.png" width="1392" height="912" alt="The window of CA for YubiKey: the root CA and the issuing CA with their YubiKeys on the left, and the certificates of the workspace on the right, sorted into groups, with what each is for, its status and when it expires.">
+  </picture>
+
+  <section class="intro">
+    <div class="text">
+      <p>It is meant for a home lab or a small office, where a public CA is of no use and a full PKI product is too much. If you have used <a href="https://hohnstaedt.de/xca/">XCA</a> for this, CA for YubiKey does the same job with fewer choices to make and with the CA keys on hardware instead of in a file.</p>
+    </div>
+  </section>
+
+  <section id="what-it-does">
+    <h2>What it does</h2>
+    <ul class="features">
+      <li><strong>Creates the CA on YubiKeys.</strong> A root CA on one YubiKey, which you keep in a safe, and an issuing CA on a second one for everyday use. One YubiKey alone works too, with the root CA signing everything.</li>
+      <li><strong>Takes over a CA you already have</strong> on YubiKeys from another tool. Nothing is written to the keys, so such a CA keeps the key that tool made: the app says so if a copy of it may exist outside the YubiKey, or if it signs without a touch.</li>
+      <li><strong>Issues certificates by what they are for:</strong> a web server, a VPN gateway, a VPN client, a TLS client.</li>
+      <li><strong>Hands them over as the files the device's upload form asks for,</strong> and nothing else to pick from: <code>fullchain.crt</code> and <code>private-key.key</code> for a form with a field for the certificate and one for the key; <code>certificate.crt</code>, <code>intermediate-ca.crt</code> and <code>private-key.key</code> for one with a field each; one password-protected <code>certificate.p12</code> for a form with a single file, and for laptops and phones. If the form turns out to ask for something else, the files are written again in the other form without issuing anything.</li>
+      <li><strong>Signs a device's own request (CSR)</strong> when the device keeps its private key.</li>
+      <li><strong>Renews, changes names, revokes.</strong> A renewed certificate keeps the device's key, so only the certificate has to be installed again. Its folder has the key too, in the same form of files as before, so it is complete on its own.</li>
+      <li><strong>Signs revocation lists (CRL)</strong> and tells you when one is due.</li>
+      <li><strong>Keeps many certificates in order.</strong> Sort them into groups of your own, by customer or site, filter by group, kind and status, sort by any column, and move several at once.</li>
+      <li><strong>Works with AI agents.</strong> An agent can look at a workspace, sort it and revoke by itself, through <code>yca mcp</code>. Whatever needs a signature it hands to the app's window, where you check it, type the PIN and touch the key. No agent is ever given a PIN.</li>
+      <li><strong>Shows how to make your devices trust the CA.</strong> The root CA certificate is in the workspace as a file a Mac, a Windows PC, an iPhone or an Android phone can open, and the app has the steps for each of them, with the fingerprints to compare.</li>
+      <li><strong>Replaces a lost issuing CA.</strong> The root CA signs a new one on another YubiKey; your devices go on trusting the root. If the old YubiKey was stolen, the root CA revokes the old issuing CA as well.</li>
+    </ul>
+    <p class="callout">Every signature needs the PIN of the YubiKey, and with a CA the app made, a touch as well.</p>
+  </section>
+
+  <section id="what-it-looks-like" class="looks">
+    <h2>What it looks like</h2>
+    <div class="text">
+      <p>A new certificate is asked for by what it is for and by what the device's upload form takes:</p>
+    </div>
+    <picture class="shot">
+      <source media="(prefers-color-scheme: dark)" srcset="screenshots/new-certificate-dark.png">
+      <img src="screenshots/new-certificate-light.png" width="1392" height="912" loading="lazy" alt="The New certificate dialog for a web server: the names and IP addresses, whether the device made its own key, and how the device takes the files, with the issuing CA and its YubiKey that will sign.">
+    </picture>
+    <div class="text">
+      <p>An AI agent asks for a certificate, and the window shows what it asked for and who asks. Nothing is signed until you type the PIN and touch the key:</p>
+    </div>
+    <picture class="shot">
+      <source media="(prefers-color-scheme: dark)" srcset="screenshots/agent-dark.png">
+      <img src="screenshots/agent-light.png" width="1392" height="912" loading="lazy" alt="The New certificate dialog filled in by Claude Code, with a note above it that Claude Code asks for this and that nothing is signed without the PIN and a touch.">
+    </picture>
+    <div class="text">
+      <p>Devices trust your certificates once they trust the root CA; the app has the steps for each system, with the fingerprints to compare:</p>
+    </div>
+    <picture class="shot">
+      <source media="(prefers-color-scheme: dark)" srcset="screenshots/trust-dark.png">
+      <img src="screenshots/trust-light.png" width="1392" height="912" loading="lazy" alt="The dialog Make your devices trust this CA: the root CA certificate file, its SHA-256 and SHA-1 fingerprints, and the steps for macOS, with tabs for Windows, iPhone and iPad, and Android.">
+    </picture>
+    <div class="text">
+      <p class="fine">The pictures show the sample data of the app's preview, not a real authority.</p>
+    </div>
+  </section>
+
+  <section id="yubikey">
+    <h2>What it does to a YubiKey</h2>
+    <div class="text">
+      <p>Only what a CA needs:</p>
+      <ul>
+        <li>It writes to PIV slot 9c (the key and the certificate of the CA).</li>
+        <li>On a YubiKey that still has its factory PIN, it sets the PIN, PUK and management key you choose.</li>
+        <li>On request it changes a PIN, or sets a new one with the PUK.</li>
+        <li>It never touches the other PIV slots or FIDO2, OpenPGP and OATH. An SSH key or passkey on the same YubiKey stays where it is.</li>
+      </ul>
+      <p>The one exception is the reset (Reset YubiKey… in the window, <code>yca reset</code> on the command line), for a YubiKey whose PIN and PUK are both lost: it wipes the whole PIV application, every slot of it, after listing what is there and asking for the serial number. Even that leaves FIDO2, OpenPGP and OATH alone.</p>
+      <p>Putting a new CA on a YubiKey destroys what slot 9c held. The app says so and asks you to type the serial number of the key first.</p>
+    </div>
+  </section>
+
+  <section id="promises">
+    <h2>What the app promises</h2>
+    <div class="text">
+      <ul>
+        <li><strong>A CA key that the app made never exists outside its YubiKey,</strong> and nothing is signed with it without the PIN and a touch at the key. A CA taken over from another tool has the key that tool made, and nothing is signed with it without the PIN.</li>
+        <li><strong>What the signing dialog shows is what gets signed.</strong> That goes for requests from the window, the command line and AI agents alike.</li>
+        <li><strong>No PIN, PUK or password goes to a program.</strong> Nothing in the command line's JSON output, the MCP server or the app's socket takes or gives out a secret.</li>
+        <li><strong>A YubiKey is written to only where a CA needs it:</strong> PIV slot 9c, and the PIN, PUK and management key. The other PIV slots are touched by nothing but the reset of the PIV application, which says what it destroys and asks for the serial number. FIDO2, OpenPGP and OATH are never touched.</li>
+        <li><strong>Files are written only inside the workspace folder</strong> the person chose, whatever a certificate, a group or a request is named.</li>
+        <li><strong>A certificate that is not what was asked for is not issued:</strong> the names, the purpose and the validity in it are the ones shown.</li>
+        <li><strong>The app replaces itself only when asked, and only with a release of the project.</strong> Nothing is downloaded before the person says so, and a download that is not signed with the project's update key, or is not the version that was shown, is not installed.</li>
+      </ul>
+      <p>If the app breaks one of these, please report it privately: <a href="https://github.com/yca-app/yca/blob/main/SECURITY.md#reporting-a-vulnerability">Reporting a vulnerability</a>.</p>
+    </div>
+  </section>
+
+  <section id="keep-in-mind">
+    <h2>What to keep in mind</h2>
+    <div class="text">
+      <ul>
+        <li><strong>Revocation only works where a device checks it.</strong> A VPN gateway refuses a revoked client certificate once you have given it the new revocation list. Browsers mostly do not check the lists of a private CA.</li>
+        <li><strong>The libraries have not been audited,</strong> in particular the one that talks to the YubiKey, which is used in a pre-release version because of firmware 5.7 and later.</li>
+        <li><strong>The workspace holds private keys of the certificates you issue.</strong> Whoever reads it can pose as those devices until you revoke them. They cannot issue anything: the keys of the CA are only on the YubiKeys.</li>
+        <li><strong>An agent can ask, but not sign.</strong> A program that reaches <code>yca mcp</code> or the app's socket can make the window show a signing dialog. Nothing is signed unless you type the PIN and touch the key, so read what the dialog says before you do.</li>
+        <li><strong>A CA from another tool is as safe as that tool made it.</strong> The app makes a CA key inside the YubiKey and has it ask for a touch with every signature. A key that was put into the YubiKey from outside may have copies elsewhere, and one that was made without that rule signs with the PIN alone. The app takes such a CA over and says which of the two is the case, on the start screen and beside the CA.</li>
+        <li><strong>The app trusts its workspace folder.</strong> It checks that the CA certificates in it belong together and match the connected YubiKeys, but the list of issued and revoked certificates is not signed.</li>
+        <li><strong>An update is as good as the project's repository.</strong> Releases are built on GitHub, where the key that updates are signed with is kept as well. The app installs nothing that is not signed with that key, and nothing unasked, but whoever controls the repository can release an update.</li>
+        <li>A YubiKey's statement that a key was made inside it is kept, but not yet checked against Yubico's own root certificate.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="installing">
+    <h2>Installing</h2>
+    <div class="text">
+      <p>Download the disk image from the <a href="https://github.com/yca-app/yca/releases/latest">latest release</a>, open it and drag the app to Applications. The app is signed and notarised by Apple. Each release lists the SHA-256 of its disk image, to compare with what you downloaded.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/yca-app/yca/releases/latest">Download</a>
+      </div>
+      <h3>Requirements</h3>
+      <ul>
+        <li>A Mac with Apple silicon and macOS 13.3 or newer. The released app does not run on a Mac with Intel; built from source it may, but that has not been tried.</li>
+        <li>One or two YubiKeys of the 5 series with firmware 5.3 or newer, which the app shows beside each key. An older one does not say what it holds, and the app puts no CA on it. The blue Security Key has no PIV and will not work.</li>
+      </ul>
+      <h3>Updates</h3>
+      <p>The app looks for a newer release when it starts, at most once a day, and says so in its window when there is one. Nothing is downloaded until you say so. Update… shows what changed, and Install and restart downloads the new version, checks it against a key built into the app, puts it in place of the old one and starts it. Check for Updates… in the app's menu looks at once. The same dialog has the switch that stops the app from looking by itself.</p>
+      <p>Looking is one request to GitHub, where the releases are, for the description of the latest one. Nothing about you, your workspace or your YubiKeys is sent. An app you built yourself does not look, and cannot update itself.</p>
+    </div>
+  </section>
+
+  <section id="command-line">
+    <h2>Command line and AI agents</h2>
+    <div class="text">
+      <p>The same core is available as a command, <code>yca</code>, which is also how the core is tried out during development. A released app carries it inside, at <code class="path">/Applications/CA for YubiKey.app/Contents/MacOS/yca</code>.</p>
+      <p><code>yca mcp</code> serves a workspace to an AI agent over the <a href="https://modelcontextprotocol.io">Model Context Protocol</a>. For Claude Code:</p>
+      <pre><code>claude mcp add yca -- "/Applications/CA for YubiKey.app/Contents/MacOS/yca" mcp</code></pre>
+      <p>The agent can then look at your YubiKeys and workspaces, sort certificates into groups, write their files again in the form another upload form asks for, and mark them as revoked. For anything that needs a signature (a new certificate, a renewal, a revocation list) it asks the app instead: the window opens the usual dialog, filled in with what the agent asked for and saying who asks. You check it, type the PIN and touch the key, and the agent is told how it went.</p>
+      <p>The README describes <a href="https://github.com/yca-app/yca#command-line">the commands</a> and <a href="https://github.com/yca-app/yca#ai-agents">how to set up an agent</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="inner">
+    <nav aria-label="More">
+      <a href="https://github.com/yca-app/yca">Source code</a>
+      <a href="https://github.com/yca-app/yca/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/yca-app/yca/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/yca-app/yca/releases">All releases</a>
+    </nav>
+    <p>CA for YubiKey is free software under the <a href="https://github.com/yca-app/yca/blob/main/LICENSE">GNU General Public License</a>, version 3 or, at your option, any later version. It comes with no warranty.</p>
+    <p>This project is not affiliated with or endorsed by Yubico. YubiKey is a trademark of Yubico AB.</p>
+  </div>
+</footer>
+
+</body>
+</html>

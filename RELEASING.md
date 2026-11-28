@@ -159,7 +159,7 @@ export TAURI_SIGNING_PRIVATE_KEY="$HOME/.config/yca/updater.key"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="…"
 ```
 
-With an Apple ID and an app-specific password in place of the key for App Store Connect, it sets `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` instead of the three `APPLE_API_` lines. The last two lines are the update key, which a Mac has only if a copy of it was kept: without it the script does not build a release, because the apps that are installed could not update themselves to it. On an Intel Mac the Rust has to be one from rustup, found first, with the target added (`rustup target add aarch64-apple-darwin`).
+Notarisation takes the key for App Store Connect alone. An Apple ID with an app-specific password would put the password on a command line, where other programs can read it, so the script ignores `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`. The last two lines are the update key, which a Mac has only if a copy of it was kept: without it the script does not build a release, because the apps that are installed could not update themselves to it. On an Intel Mac the Rust has to be one from rustup, found first, with the target added (`rustup target add aarch64-apple-darwin`).
 
 The script then does both steps one after the other. The first is not given the secrets in its environment, but they are on the same disk as everything it runs, and so is the keychain with the certificate. What the workflow gains from separate machines, one Mac does not have.
 

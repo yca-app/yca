@@ -71,6 +71,14 @@ fail() {
     exit 1
 }
 
+# Apple is asked to notarise with a key for App Store Connect, and in no
+# other way. An Apple ID would come with an app-specific password, which
+# is handed to notarytool on its command line, where other programs can
+# read it while it runs. The bundler takes that way before the key when it
+# finds an Apple ID and its password in its environment, so they are not
+# left there.
+unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+
 # One version, written in two places and described in the changelog; a
 # release is not built until they agree. And where the project lives, which
 # is where its releases are, and so where an installed app looks for the
@@ -148,17 +156,10 @@ if [ "$signed" = yes ] && [ "$steps" != build ]; then
     [ -n "${APPLE_SIGNING_IDENTITY:-}" ] || fail "APPLE_SIGNING_IDENTITY is not set"
     security find-identity -v -p codesigning | grep -qF "$APPLE_SIGNING_IDENTITY" ||
         fail "no signing identity named '$APPLE_SIGNING_IDENTITY' in the keychain"
-    # How Apple is asked to notarise: with an App Store Connect key, or
-    # with an Apple ID and an app-specific password.
-    if [ -n "${APPLE_API_KEY:-}" ]; then
-        [ -n "${APPLE_API_ISSUER:-}" ] && [ -f "${APPLE_API_KEY_PATH:-}" ] ||
-            fail "APPLE_API_KEY needs APPLE_API_ISSUER and the key file at APPLE_API_KEY_PATH"
-    elif [ -n "${APPLE_ID:-}" ]; then
-        [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] ||
-            fail "APPLE_ID needs APPLE_PASSWORD and APPLE_TEAM_ID"
-    else
-        fail "no notarisation credentials: set APPLE_API_KEY or APPLE_ID, see RELEASING.md"
-    fi
+    [ -n "${APPLE_API_KEY:-}" ] ||
+        fail "no notarisation key: set APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH, see RELEASING.md"
+    [ -n "${APPLE_API_ISSUER:-}" ] && [ -f "${APPLE_API_KEY_PATH:-}" ] ||
+        fail "APPLE_API_KEY needs APPLE_API_ISSUER and the key file at APPLE_API_KEY_PATH"
     [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] ||
         fail "TAURI_SIGNING_PRIVATE_KEY is not set: the key updates are signed with, see RELEASING.md"
 fi
@@ -205,7 +206,7 @@ extra=$(
 # leave out.
 without_secrets() {
     env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
-        -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD -u APPLE_PASSWORD \
+        -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
         -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH "$@"
 }
 
@@ -326,13 +327,8 @@ finish() {
     if ! xcrun stapler validate "$image" >/dev/null 2>&1; then
         # The bundler notarised the app; the image around it is a download
         # of its own and gets a ticket of its own.
-        if [ -n "${APPLE_API_KEY:-}" ]; then
-            xcrun notarytool submit "$image" --wait \
-                --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
-        else
-            xcrun notarytool submit "$image" --wait \
-                --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
-        fi
+        xcrun notarytool submit "$image" --wait \
+            --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
         xcrun stapler staple "$image"
     fi
     spctl --assess --type open --context context:primary-signature "$image"

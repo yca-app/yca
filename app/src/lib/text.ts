@@ -655,8 +655,16 @@ export const t = {
   options: "Options",
   validity: "Valid for",
   validityLongest: "As long as possible",
+  // Years only where they are whole: what is shown is what is signed, also
+  // for a length a program asked for, such as 500 days.
   validityDays: (days: number) =>
-    days < 365 ? `${days} days` : days === 365 ? "1 year" : `${Math.round(days / 365)} years`,
+    days === 1
+      ? "1 day"
+      : days % 365 !== 0
+        ? `${days.toLocaleString("en")} days`
+        : days === 365
+          ? "1 year"
+          : `${days / 365} years`,
   validityHintServer:
     "As long as possible is 825 days: browsers and Apple devices refuse a server certificate that is valid for longer.",
   validityHintOther: (date: string) =>

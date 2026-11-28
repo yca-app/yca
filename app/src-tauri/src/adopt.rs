@@ -36,7 +36,7 @@ pub fn adopt_pki(
 ) -> Result<PkiView, String> {
     let _keys = lock.wait();
     let found = device::list_devices().map_err(|e| e.to_string())?;
-    let store = start(&path, &found, shown)?;
+    let store = start(&path, &found, shown, &keep_attestation)?;
     pki_view(&store)
 }
 
@@ -117,9 +117,19 @@ fn taken(found: &Devices, root: Option<u32>, issuing: Option<u32>) -> Result<Tak
     })
 }
 
+/// What keeps a YubiKey's word that the key of a CA was made inside it:
+/// [`keep_attestation`], which asks the YubiKey. Tests leave the YubiKeys
+/// that may be connected alone.
+type Attest<'a> = &'a dyn Fn(&Store, CaRole, u32);
+
 /// Starts the workspace. Everything that can be wrong with the YubiKeys
 /// and the folder is found out before the folder is made.
-fn start(path: &str, found: &Devices, shown: Option<Taken>) -> Result<Store, String> {
+fn start(
+    path: &str,
+    found: &Devices,
+    shown: Option<Taken>,
+    attest: Attest<'_>,
+) -> Result<Store, String> {
     if Store::exists(path) {
         return Err("this folder already is a workspace; open it instead".to_owned());
     }
@@ -151,7 +161,7 @@ fn start(path: &str, found: &Devices, shown: Option<Taken>) -> Result<Store, Str
 
     let mut store =
         Store::create(path, certificate(taken.root)?, taken.root).map_err(|e| e.to_string())?;
-    keep_attestation(&store, CaRole::Root, taken.root);
+    attest(&store, CaRole::Root, taken.root);
     if let Some(issuing) = taken.issuing {
         // Asked of the two certificates before the folder was made, and
         // asked once more by the workspace itself. Should the workspace
@@ -161,7 +171,7 @@ fn start(path: &str, found: &Devices, shown: Option<Taken>) -> Result<Store, Str
         let entered = certificate(issuing)
             .is_ok_and(|der| store.set_issuing_in_place_of(der, issuing, None).is_ok());
         if entered {
-            keep_attestation(&store, CaRole::Issuing, issuing);
+            attest(&store, CaRole::Issuing, issuing);
         }
     }
     Ok(store)
@@ -222,7 +232,13 @@ mod tests {
     use super::*;
     use crate::fixtures::{key, yubikey};
 
-    // Serial numbers no real YubiKey has, so nothing is ever asked of one.
+    /// Keeps no attestation. The real one asks the YubiKey with the serial
+    /// number given, and finding out that none has it means opening every
+    /// YubiKey that is connected: a test is not to go near them.
+    fn unattested(_: &Store, _: CaRole, _: u32) {}
+
+    // Serial numbers no real YubiKey has. The YubiKeys here are stand-ins,
+    // and nothing is asked of a real one.
     const ROOT: u32 = 4_000_000_001;
     const ISSUING: u32 = 4_000_000_002;
     const STRANGER: u32 = 4_000_000_003;
@@ -269,7 +285,7 @@ mod tests {
             yubikey(STRANGER, CaRole::Issuing, &cas.other_issuing),
             yubikey(ROOT, CaRole::Root, &cas.root),
         ]);
-        let store = start(&folder("alone"), &unrelated, None).unwrap();
+        let store = start(&folder("alone"), &unrelated, None, &unattested).unwrap();
         assert_eq!(store.ca(CaRole::Root).unwrap().yubikey, ROOT);
         assert!(store.ca(CaRole::Issuing).is_none());
 
@@ -279,7 +295,7 @@ mod tests {
             yubikey(ISSUING, CaRole::Issuing, &cas.issuing),
             yubikey(ROOT, CaRole::Root, &cas.root),
         ]);
-        let store = start(&folder("both"), &both, None).unwrap();
+        let store = start(&folder("both"), &both, None, &unattested).unwrap();
         assert_eq!(store.ca(CaRole::Issuing).unwrap().yubikey, ISSUING);
         assert_eq!(
             store.ca_certificate_der(CaRole::Issuing).unwrap(),
@@ -342,10 +358,16 @@ mod tests {
 
         // Shown the root alone, the person agreed to the root alone: the
         // issuing CA that is connected by now stays out.
-        let store = start(&folder("root"), &keys, shown(ROOT, None)).unwrap();
+        let store = start(&folder("root"), &keys, shown(ROOT, None), &unattested).unwrap();
         assert!(store.ca(CaRole::Issuing).is_none());
         // Shown both, both are taken.
-        let store = start(&folder("both"), &keys, shown(ROOT, Some(ISSUING))).unwrap();
+        let store = start(
+            &folder("both"),
+            &keys,
+            shown(ROOT, Some(ISSUING)),
+            &unattested,
+        )
+        .unwrap();
         assert_eq!(store.ca(CaRole::Root).unwrap().yubikey, ROOT);
         assert_eq!(store.ca(CaRole::Issuing).unwrap().yubikey, ISSUING);
 
@@ -357,11 +379,21 @@ mod tests {
             yubikey(ISSUING, CaRole::Issuing, &cas.issuing),
         ]);
         for changed in [&gone, &swapped] {
-            let refused = start(&folder("changed"), changed, shown(ROOT, Some(ISSUING)));
+            let refused = start(
+                &folder("changed"),
+                changed,
+                shown(ROOT, Some(ISSUING)),
+                &unattested,
+            );
             assert!(refused.is_err());
             assert!(!dir.path().join("changed").exists());
         }
-        let refused = start(&folder("changed"), &keys, shown(OTHER_ROOT, None));
+        let refused = start(
+            &folder("changed"),
+            &keys,
+            shown(OTHER_ROOT, None),
+            &unattested,
+        );
         assert!(refused.is_err());
         assert!(!dir.path().join("changed").exists());
     }
@@ -382,7 +414,7 @@ mod tests {
         std::fs::create_dir(&taken_folder).unwrap();
         std::fs::write(taken_folder.join("README.txt"), "mine").unwrap();
         let path = taken_folder.to_string_lossy().into_owned();
-        let said = start(&path, &keys, shown).unwrap_err();
+        let said = start(&path, &keys, shown, &unattested).unwrap_err();
         assert!(said.contains("is not empty"), "{said}");
         assert_eq!(
             std::fs::read_to_string(taken_folder.join("README.txt")).unwrap(),
@@ -393,12 +425,18 @@ mod tests {
         // An empty folder, or one that is not there yet, is free.
         let empty = dir.path().join("empty");
         std::fs::create_dir(&empty).unwrap();
-        start(&empty.to_string_lossy(), &keys, shown).unwrap();
-        start(&dir.path().join("new").to_string_lossy(), &keys, shown).unwrap();
+        start(&empty.to_string_lossy(), &keys, shown, &unattested).unwrap();
+        start(
+            &dir.path().join("new").to_string_lossy(),
+            &keys,
+            shown,
+            &unattested,
+        )
+        .unwrap();
 
         // Where the person picked the folder themselves, it is theirs to
         // know what is in it, as before.
-        start(&path, &keys, None).unwrap();
+        start(&path, &keys, None, &unattested).unwrap();
         assert!(taken_folder.join("ca.toml").exists());
     }
 }

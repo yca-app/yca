@@ -30,9 +30,10 @@
 #
 # The files of the release end up in target/release-files, under the names
 # they have on GitHub, and the text that goes with them in
-# target/release-parts/release-notes.md. Among the files is what the
-# release before needs to update itself to this one: the app in an
-# archive, the signature of that archive, and latest.json, which says
+# target/release-parts/release-notes.md, both only once every check has
+# passed: a run that stops on the way leaves neither. Among the files is
+# what the release before needs to update itself to this one: the app in
+# an archive, the signature of that archive, and latest.json, which says
 # where they are.
 #
 # A release carries no code for Intel. On a Mac with Apple silicon such
@@ -387,6 +388,13 @@ finish() {
     fi
     spctl --assess --type open --context context:primary-signature "$image"
 
+    # The release is put together aside, in a folder that goes away again
+    # if this step stops. It becomes target/release-files only once every
+    # check has passed, so that a run that failed leaves nothing that looks
+    # like a release.
+    aside=$(mktemp -d "$root/target/release-unfinished.XXXXXX")
+    trap 'rm -rf "$aside"' EXIT
+
     # What an installed app takes to update itself: the app in an archive,
     # and the signature of that archive. The app in it has to be the
     # finished one, signed and with Apple's ticket attached: one that
@@ -396,7 +404,8 @@ finish() {
     archive="$app.tar.gz"
     [ -f "$archive" ] && [ -f "$archive.sig" ] ||
         fail "no update archive with its signature at $archive"
-    unpacked=$(mktemp -d)
+    unpacked="$aside/unpacked"
+    mkdir "$unpacked"
     tar -xzf "$archive" -C "$unpacked"
     [ "$(ls -A "$unpacked")" = "$product.app" ] ||
         fail "the update archive holds more than the app"
@@ -417,15 +426,15 @@ finish() {
     # What goes on GitHub, under the names it has there. A name with a
     # space in it comes back from GitHub with a dot instead, and the
     # checksum file would no longer name the image.
-    rm -rf "$files"
-    mkdir -p "$files"
+    staged="$aside/files"
+    mkdir "$staged"
     name="CA-for-YubiKey-$version"
-    cp "$image" "$files/$name.dmg"
-    (cd "$files" && shasum -a 256 "$name.dmg" >"$name.dmg.sha256")
-    cp "$parts/THIRD-PARTY-NOTICES.txt" "$files/"
-    sum=$(cut -d " " -f 1 "$files/$name.dmg.sha256")
-    cp "$archive" "$files/$name.app.tar.gz"
-    cp "$archive.sig" "$files/$name.app.tar.gz.sig"
+    cp "$image" "$staged/$name.dmg"
+    (cd "$staged" && shasum -a 256 "$name.dmg" >"$name.dmg.sha256")
+    cp "$parts/THIRD-PARTY-NOTICES.txt" "$staged/"
+    sum=$(cut -d " " -f 1 "$staged/$name.dmg.sha256")
+    cp "$archive" "$staged/$name.app.tar.gz"
+    cp "$archive.sig" "$staged/$name.app.tar.gz.sig"
 
     # What changed, as the changelog says it of this version: the text of
     # the release, and what an installed app shows before it updates
@@ -444,16 +453,24 @@ finish() {
         # shellcheck disable=SC2016
         printf '\n### Checking the download\n\nSHA-256 of `%s`:\n\n```\n%s\n```\n\n' "$name.dmg" "$sum"
         echo "The app is signed with a Developer ID and notarised by Apple. It runs on Macs with Apple silicon and macOS $macos or newer."
-    } >"$parts/release-notes.md"
+    } >"$aside/release-notes.md"
 
     # What an installed app asks for when it looks for a newer version. It
     # is written only if the archive, its signature and the key belong
     # together.
     node scripts/update-manifest.mjs \
-        --archive "$files/$name.app.tar.gz" --signature "$files/$name.app.tar.gz.sig" \
+        --archive "$staged/$name.app.tar.gz" --signature "$staged/$name.app.tar.gz.sig" \
         --key app/src-tauri/updater.pub --version "$version" \
         --url "$repository/releases/download/v$version/$name.app.tar.gz" \
-        --notes "$parts/changes.md" --out "$files/latest.json"
+        --notes "$parts/changes.md" --out "$staged/latest.json"
+
+    # Every check has passed: what was put together aside becomes the
+    # release.
+    rm -rf "$files"
+    mv "$staged" "$files"
+    mv "$aside/release-notes.md" "$parts/release-notes.md"
+    rm -rf "$aside"
+    trap - EXIT
 
     echo
     echo "Release $version, in $files:"
@@ -461,6 +478,13 @@ finish() {
     echo "SHA-256 of the disk image: $sum"
     codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier)=" | sed 's/^/  /'
 }
+
+# A run that does not get to the end leaves no release behind. The files
+# of an earlier run go before any work starts, and those of this run are
+# put in place only once every check has passed.
+if [ "$signed" = yes ]; then
+    rm -rf "$files" "$parts/release-notes.md"
+fi
 
 case "$steps" in
 build) build ;;

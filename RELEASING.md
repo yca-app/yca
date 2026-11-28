@@ -163,6 +163,6 @@ Notarisation takes the key for App Store Connect alone. An Apple ID with an app-
 
 The script then does both steps one after the other. The first is not given the secrets in its environment, but they are on the same disk as everything it runs, and so is the keychain with the certificate. What the workflow gains from separate machines, one Mac does not have.
 
-The files of the release are left in `target/release-files` and its text in `target/release-parts/release-notes.md`, as the workflow attaches them.
+The files of the release are left in `target/release-files` and its text in `target/release-parts/release-notes.md`, as the workflow attaches them. They are put there only once every check has passed. A run that stops on the way leaves neither: what an earlier run left there is taken away when the next one starts.
 
 `scripts/release.sh --unsigned` builds the app the same way for the Mac it runs on, without signature and disk image. It is for trying the build out, and for whoever builds the app themselves. With `--build` or `--finish` added, it does one of the two steps alone, as the workflow does: the first leaves its files in `target/release-built`, where the second takes them from.

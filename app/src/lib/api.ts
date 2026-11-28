@@ -66,6 +66,15 @@ export interface Device {
   ca: DeviceCa | null;
 }
 
+/** What giving a YubiKey a PIN of its own changed besides the PIN. */
+export interface Protected {
+  serial: number;
+  /** The PUK is the one that was typed. Not where it had been changed
+   *  before, by another tool or by an attempt that stopped short of the
+   *  PIN: then it was left as it was. */
+  pukChanged: boolean;
+}
+
 /** What a reset of a YubiKey destroys beyond what its {@link Device}
  *  says: keys without a certificate, and certificates that cannot be
  *  read, in the slots other than 9c. */
@@ -652,8 +661,22 @@ export const api = {
    * user's own. WRITES TO THE YUBIKEY, but leaves its CA alone. Rejects
    * with a {@link Failure}.
    */
-  protectKey: (request: { serial: number; newPin: string; newPuk: string }): Promise<void> =>
+  protectKey: (request: { serial: number; newPin: string; newPuk: string }): Promise<Protected> =>
     inApp ? invoke("protect_key", { request }) : sample.protectKey(request),
+  /**
+   * Has `handler` called when a CA that is being made gives the YubiKey
+   * with this serial number the PIN and PUK typed for it, which happens
+   * before anything else is written to it. Gives back what stops it.
+   */
+  whenProtected: async (
+    serial: number,
+    handler: (changed: Protected) => void,
+  ): Promise<() => void> =>
+    inApp
+      ? listen<Protected>("yca://protected", (event) => {
+          if (event.payload.serial === serial) handler(event.payload);
+        })
+      : () => {},
   /**
    * Gives a YubiKey that has a PIN of its own a PUK of its own as well, and
    * a random management key, whichever is still the factory one. `newPuk`
@@ -1044,12 +1067,14 @@ const sample = {
     if (request.pin === "000000") throw { kind: "wrong-pin", attemptsLeft: 2 } satisfies Failure;
     previewProtected.add(request.serial);
   },
-  protectKey: async (request: { serial: number; newPin: string }): Promise<void> => {
+  protectKey: async (request: { serial: number; newPin: string }): Promise<Protected> => {
     await pause(800);
     if (request.newPin === "123456") {
       throw { kind: "other", message: "the new PIN must differ from the factory one" };
     }
     previewProtected.add(request.serial);
+    // `?keys=old`: its PUK was changed by another tool before.
+    return { serial: request.serial, pukChanged: previewKeys !== "old" };
   },
   changePin: async (request: { currentPin: string }): Promise<void> => {
     await pause(800);

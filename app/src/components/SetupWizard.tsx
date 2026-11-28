@@ -785,6 +785,10 @@ function KeyStep({
   // this step's own, so the next attempt replaces it without asking: what
   // the slot held before is gone by then, and that was asked about.
   const [interrupted, setInterrupted] = useState(false);
+  // A YubiKey fresh from the box got the PIN and PUK typed here, first
+  // thing in an attempt; whatever failed after that, they are on it.
+  // Whether the PUK was set, or one it had already was kept.
+  const [protectedHere, setProtectedHere] = useState<{ pukChanged: boolean } | null>(null);
   // Where the workspace goes is asked once; trying again does not ask anew.
   const [chosenPlace, setChosenPlace] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -793,8 +797,9 @@ function KeyStep({
 
   const destroys = device.slotInUse && !interrupted;
   // By the time a key was made, a YubiKey fresh from the box has the PIN
-  // and PUK chosen here. They cannot be chosen again.
-  const credentialsSet = fresh && interrupted;
+  // and PUK chosen here, and it may have them after an attempt that failed
+  // before that. They cannot be chosen again.
+  const credentialsSet = fresh && (interrupted || protectedHere !== null);
   const lengthOk = (value: string) => value.length >= 6 && value.length <= 8;
   const credentialsOk =
     (fresh
@@ -821,13 +826,15 @@ function KeyStep({
     setChosenPlace(where);
     setBusy(true);
     setTouching(false);
+    let stopListening = () => {};
     try {
+      stopListening = await api.whenProtected(device.serial, setProtectedHere);
       await run(
         {
           serial: device.serial,
           name,
           pin,
-          newPuk: fresh ? puk : null,
+          newPuk: fresh && !credentialsSet ? puk : null,
           replace: device.slotInUse || interrupted,
         },
         () => setTouching(true),
@@ -855,6 +862,7 @@ function KeyStep({
         else if (!fresh) setPin("");
       }
     } finally {
+      stopListening();
       setBusy(false);
     }
   }
@@ -928,7 +936,9 @@ function KeyStep({
             // Pulled out: what was typed is kept, and comes back with it.
             <p className="text-amber-700 dark:text-amber-400">{t.connectKey(device.serial)}</p>
           ) : credentialsSet ? (
-            <p className="text-muted-foreground">{t.credentialsSet}</p>
+            <p className="text-muted-foreground">
+              {protectedHere?.pukChanged === false ? t.credentialsSetKeptPuk : t.credentialsSet}
+            </p>
           ) : fresh ? (
             <>
               <div className="grid max-w-md grid-cols-2 gap-3">

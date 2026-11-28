@@ -71,7 +71,7 @@ fn root(app: &AppHandle, key: KeySetup) -> Result<RootCreated, Failure> {
 }
 
 fn make_root(app: &AppHandle, key: &KeySetup) -> Result<Authority<YubiKeySigner>, Failure> {
-    let pin = ready_key(key)?;
+    let pin = ready_key(app, key)?;
     let (authority, _) = Authority::create_root_on_yubikey(
         key.serial,
         &pin,
@@ -203,7 +203,7 @@ fn make_issuing(
     // Whether the root can sign a CA of that name is settled before the
     // YubiKey of the new CA is given so much as a PIN.
     yca_core::issuing_ca_fits(root.certificate_der(), &key.name, OffsetDateTime::now_utc())?;
-    let pin = ready_key(key)?;
+    let pin = ready_key(app, key)?;
     let (issuing, _) = Authority::create_issuing_on_yubikey(
         root,
         key.serial,
@@ -360,19 +360,38 @@ pub struct Protection {
     new_puk: String,
 }
 
+/// What protecting a YubiKey changed besides its PIN.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectedView {
+    /// The PUK is the one that was typed. Not where another tool, or an
+    /// attempt that did not get as far as the PIN, changed it before.
+    puk_changed: bool,
+    /// The serial number of the YubiKey, for the wizard to tell which.
+    serial: u32,
+}
+
+/// Said to the wizard the moment a new YubiKey has the PIN and PUK typed
+/// for it: whatever fails after that, they are on the key, and the next
+/// attempt cannot choose them again.
+pub(crate) const PROTECTED_EVENT: &str = "yca://protected";
+
 /// Replaces the factory PIN and PUK of a YubiKey with the user's own, and
 /// its factory management key with a random one kept on the key behind
 /// the PIN. Keys and certificates are left alone: a CA that is there keeps
 /// working, with the new PIN.
 #[tauri::command]
-pub async fn protect_key(app: AppHandle, request: Protection) -> Result<(), Failure> {
+pub async fn protect_key(app: AppHandle, request: Protection) -> Result<ProtectedView, Failure> {
     tauri::async_runtime::spawn_blocking(move || {
         let lock = app.state::<KeyLock>();
         let _keys = lock.wait();
         let pin = Zeroizing::new(request.new_pin);
         let puk = Zeroizing::new(request.new_puk);
-        protect_yubikey(request.serial, &pin, &puk)?;
-        Ok(())
+        let changed = protect_yubikey(request.serial, &pin, &puk)?;
+        Ok(ProtectedView {
+            puk_changed: changed.puk_changed,
+            serial: request.serial,
+        })
     })
     .await
     .map_err(other)?
@@ -526,7 +545,7 @@ fn folder_failed(error: yca_core::Error) -> Failure {
 /// Makes sure the YubiKey is connected and fit to get a CA, gives a key
 /// that still has its factory PIN the PIN and PUK chosen for it, and
 /// returns the PIN to go on with.
-fn ready_key(key: &KeySetup) -> Result<Zeroizing<String>, Failure> {
+fn ready_key(app: &AppHandle, key: &KeySetup) -> Result<Zeroizing<String>, Failure> {
     let pin = Zeroizing::new(key.pin.clone());
     let found = device::list_devices()?;
     let device = found
@@ -541,7 +560,14 @@ fn ready_key(key: &KeySetup) -> Result<Zeroizing<String>, Failure> {
             .new_puk
             .as_deref()
             .ok_or_else(|| other("a new YubiKey needs a PUK as well as a PIN"))?;
-        protect_yubikey(key.serial, &pin, puk)?;
+        let changed = protect_yubikey(key.serial, &pin, puk)?;
+        let _ = app.emit(
+            PROTECTED_EVENT,
+            ProtectedView {
+                puk_changed: changed.puk_changed,
+                serial: key.serial,
+            },
+        );
     } else {
         // A PIN of its own over the PUK every YubiKey ships with: said
         // before the PIN is used, as the CA would be refused after it.

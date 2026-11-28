@@ -65,6 +65,9 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
   // from the key as the dialog comes up: once it is done the key says
   // otherwise, and the dialog must not change its words for that.
   const [withPuk, setWithPuk] = useState(false);
+  // The PUK typed for a new PIN was not set: the YubiKey had one of its
+  // own already. That is said, and stays up until it is read.
+  const [pukKept, setPukKept] = useState(false);
 
   // For a reset: what it destroys beyond what `device` says, asked of the
   // YubiKey as the dialog comes up, or `null` if it could not be asked.
@@ -90,6 +93,7 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
   useEffect(() => {
     if (!open) return;
     setDone(false);
+    setPukKept(false);
     setWithPuk(device?.factoryPuk ?? false);
     setCurrent("");
     setPin("");
@@ -105,10 +109,10 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
   // A changed PIN needs no more than a glance, so the dialog closes by
   // itself. After a reset it stays: it says what the PIN is now.
   useEffect(() => {
-    if (!open || !done || task === "reset") return;
+    if (!open || !done || task === "reset" || pukKept) return;
     const timer = window.setTimeout(() => onOpenChange(false), 2000);
     return () => window.clearTimeout(timer);
-  }, [open, done, task, onOpenChange]);
+  }, [open, done, task, pukKept, onOpenChange]);
 
   const lengthOk = (value: string) => value.length >= 6 && value.length <= 8;
   const pinsDiffer = pinRepeat !== "" && pin !== pinRepeat;
@@ -134,7 +138,10 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
     setBusy(true);
     setError(null);
     try {
-      if (task === "protect") await api.protectKey({ serial, newPin: pin, newPuk: puk });
+      if (task === "protect") {
+        const changed = await api.protectKey({ serial, newPin: pin, newPuk: puk });
+        setPukKept(!changed.pukChanged);
+      }
       else if (task === "change") await api.changePin({ serial, currentPin: current, newPin: pin });
       else if (task === "unblock") await api.unblockPin({ serial, puk, newPin: pin });
       else if (task === "finish")
@@ -201,7 +208,7 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
             className="flex items-start gap-2.5 rounded-lg bg-emerald-500/10 px-3 py-2.5 text-sm font-medium text-emerald-700 dark:text-emerald-400"
           >
             <Check className="mt-0.5 size-4 shrink-0" />
-            {words.done}
+            {task === "protect" && pukKept ? t.key.protect.doneKeptPuk : words.done}
           </p>
         )}
         <form

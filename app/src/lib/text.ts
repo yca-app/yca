@@ -131,6 +131,8 @@ export const t = {
   // In place of those fields once a first attempt has set them: they are
   // on the YubiKey by then, and trying again goes on with them.
   credentialsSet: "This YubiKey has the PIN and PUK you chose.",
+  credentialsSetKeptPuk:
+    "This YubiKey has the PIN you chose. Its PUK had been changed before, so it was left as it was, and the PUK you typed was not used.",
   // Followed by the tag with the key's serial number.
   pinOf: "PIN of YubiKey",
   // Two YubiKeys, two PINs: each field says whose it wants.
@@ -381,6 +383,8 @@ export const t = {
         "This YubiKey still has the PIN every YubiKey ships with, so whoever gets hold of it can sign with its CA. Its CA stays as it is and works with the new PIN.",
       confirm: "Set PIN and PUK",
       done: "This YubiKey has a PIN and a PUK of your own now.",
+      doneKeptPuk:
+        "This YubiKey has a PIN of your own now. Its PUK had been changed before, so it was left as it was, and the PUK you typed was not used.",
     },
     // A PIN of one's own over the PUK everybody knows: the PUK sets a new
     // PIN, so the PIN protects nothing until the PUK goes too.

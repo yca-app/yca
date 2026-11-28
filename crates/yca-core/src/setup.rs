@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::device::{
     CA_SLOT, FIRMWARE_TOO_OLD, FactoryCredentials, KeyInSlot, SlotKey, device_error, key_in_slot,
-    release,
+    object_id, release,
 };
 use crate::signer::{checked_pin, not_the_last_attempt, open_device};
 use crate::{Authority, Error, SigningKey, Turn, YubiKeySigner, issuing_ca_fits};
@@ -177,7 +177,12 @@ fn new_ca_key(serial: u32, pin: &str, ca: &NewCa<'_>) -> Result<YubiKeySigner, E
     if in_slot == KeyInSlot::Untold {
         return Err(Error::Device(FIRMWARE_TOO_OLD.to_owned()));
     }
-    let in_use = in_slot == KeyInSlot::Yes || Certificate::read(&mut yubikey, CA_SLOT).is_ok();
+    // A certificate counts as there when its object is, also one that
+    // cannot be read, as the look at the keys counts it.
+    let in_use = in_slot == KeyInSlot::Yes
+        || yubikey
+            .fetch_object(object_id(CA_SLOT))
+            .is_ok_and(|object| !object.is_empty());
     if !ca.replace_existing && in_use {
         return Err(Error::SlotInUse);
     }
@@ -215,9 +220,13 @@ fn new_ca_key(serial: u32, pin: &str, ca: &NewCa<'_>) -> Result<YubiKeySigner, E
         // is gone then, and the CA is a key without its certificate: an
         // interrupted setup, which the next attempt replaces. Where the
         // slot is as it was, the YubiKey refused, and nothing changed.
+        // Only a slot that says it holds the same as before is unchanged;
+        // one that does not say may have a new key.
         Err(e) => {
             let cause = device_error(e);
-            return Err(if public_key_in_slot(&mut yubikey) == before {
+            let after = public_key_in_slot(&mut yubikey);
+            let unchanged = matches!((&before, &after), (Ok(before), Ok(after)) if before == after);
+            return Err(if unchanged {
                 cause
             } else {
                 Error::SetupInterrupted(Box::new(cause))
@@ -444,7 +453,16 @@ pub fn finish_protecting(
                 "the PUK of this YubiKey is the factory one; it needs a new PUK".to_owned(),
             ));
         }
-        (false, _) => None,
+        (false, None) => None,
+        // Changed by another program since it was asked for: what was typed
+        // would not be the PUK, and be written down all the same.
+        (false, Some(_)) => {
+            return Err(Error::InvalidRequest(
+                "the PUK of this YubiKey is not the factory one any more, so it keeps its own; \
+                 nothing was changed"
+                    .to_owned(),
+            ));
+        }
     };
     not_the_last_attempt(&mut yubikey)?;
     yubikey.verify_pin(&pin).map_err(device_error)?;

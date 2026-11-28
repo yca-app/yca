@@ -126,6 +126,9 @@ pub struct OccupiedSlot {
     pub subject: String,
     /// Issuer of the certificate stored in the slot.
     pub issuer: String,
+    /// Whether the certificate could be read. One that cannot, such as one
+    /// stored compressed, has no subject or issuer here.
+    pub readable: bool,
 }
 
 /// Which of the two CAs a YubiKey holds.
@@ -348,6 +351,7 @@ fn describe(yubikey: &mut YubiKey, reader: String) -> Result<Device, Error> {
             is_signature_slot: key.slot() == CA_SLOT,
             subject: key.certificate().subject(),
             issuer: key.certificate().issuer(),
+            readable: true,
         })
         .collect();
     // A certificate the library cannot read, a compressed one for example,
@@ -364,6 +368,7 @@ fn describe(yubikey: &mut YubiKey, reader: String) -> Result<Device, Error> {
             is_signature_slot: true,
             subject: String::new(),
             issuer: String::new(),
+            readable: false,
         });
     }
 
@@ -410,7 +415,7 @@ fn is_slot(slot: SlotId) -> bool {
 
 /// The number of the data object that holds the certificate of a slot,
 /// as NIST SP 800-73 gives it.
-fn object_id(slot: SlotId) -> u32 {
+pub(crate) fn object_id(slot: SlotId) -> u32 {
     match slot {
         SlotId::Authentication => 0x005f_c105,
         SlotId::Signature => 0x005f_c10a,
@@ -476,14 +481,19 @@ fn unlisted_in(yubikey: &mut YubiKey) -> Result<Unlisted, Error> {
         if slot == SlotId::Attestation || slot == CA_SLOT {
             continue;
         }
-        if !listed.contains(&slot)
-            && yubikey
-                .fetch_object(object_id(slot))
-                .is_ok_and(|object| !object.is_empty())
+        if listed.contains(&slot) {
+            continue;
+        }
+        // A certificate that cannot be read is named for it, and the key
+        // behind it goes with it: a slot is named once.
+        if yubikey
+            .fetch_object(object_id(slot))
+            .is_ok_and(|object| !object.is_empty())
         {
             unlisted.certificates.push(slot_name(slot));
+            continue;
         }
-        if !unlisted.keys_told || listed.contains(&slot) {
+        if !unlisted.keys_told {
             continue;
         }
         // Firmware older than 5.3 does not know the question; then no
@@ -888,6 +898,7 @@ mod tests {
                 is_signature_slot: true,
                 subject: "CN=Somebody".to_owned(),
                 issuer: "CN=Some CA".to_owned(),
+                readable: true,
             }],
             ..device(3, None)
         };

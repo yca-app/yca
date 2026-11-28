@@ -50,7 +50,7 @@ fn a_renewal_whose_names_are_refused_says_how_to_change_them() {
         "{said}"
     );
     assert!(
-        said.contains("A renewal keeps the names; give the certificate others with --name"),
+        said.contains("a renewal keeps the names, and one of them cannot be signed again"),
         "{said}"
     );
 }

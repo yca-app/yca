@@ -61,7 +61,8 @@ pub fn socket_path() -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
-    /// Told back with every answer, to tell requests apart.
+    /// The program's own name for the request. The app gives each request
+    /// an id of its own as it reads it, and its answers carry none.
     pub id: String,
     /// Who asks, in the words the program gave for itself. Shown to the
     /// person; it is a claim, not a proof.

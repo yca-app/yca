@@ -237,13 +237,16 @@ fn issue(app: &AppHandle, request: IssueRequest) -> Result<Issued, Failure> {
     let folder = store.new_certificate_folder(&first_name, request.group.as_deref())?;
 
     let authority = open_ca(app, &store, role, &request.ca, pin)?;
-    let key = match request.key {
-        KeyKind::Rsa => KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048),
-        KeyKind::Ecdsa => KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256),
-    }
-    .map_err(other)?;
+    // The new private key, wiped when it goes.
+    let key = Zeroizing::new(
+        match request.key {
+            KeyKind::Rsa => KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048),
+            KeyKind::Ecdsa => KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256),
+        }
+        .map_err(other)?,
+    );
     let now = OffsetDateTime::now_utc();
-    let issued = sign(&authority, |ca| ca.issue(&leaf_request, &key, now))?;
+    let issued = sign(&authority, |ca| ca.issue(&leaf_request, &*key, now))?;
 
     let key_der = Zeroizing::new(key.serialize_der());
     let files = yca_core::export(

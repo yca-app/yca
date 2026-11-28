@@ -164,7 +164,9 @@ pub async fn create_issuing(app: AppHandle, request: IssuingSetup) -> Result<Pki
         .map_err(other)?
 }
 
-fn issuing(app: &AppHandle, request: IssuingSetup) -> Result<PkiView, Failure> {
+fn issuing(app: &AppHandle, mut request: IssuingSetup) -> Result<PkiView, Failure> {
+    // Wiped however this ends, also where it ends before the root is opened.
+    let root_pin = Zeroizing::new(std::mem::take(&mut request.root_pin));
     let lock = app.state::<KeyLock>();
     let _keys = lock.wait();
 
@@ -178,7 +180,6 @@ fn issuing(app: &AppHandle, request: IssuingSetup) -> Result<PkiView, Failure> {
         ));
     }
     Store::can_start_in(&request.workspace_path)?;
-    let root_pin = Zeroizing::new(request.root_pin);
     let root = Authority::open_on_yubikey(request.root_serial, &root_pin)?;
     if !root.is_root() {
         return Err(other(format!(
@@ -279,7 +280,9 @@ pub async fn add_issuing(app: AppHandle, request: IssuingAddition) -> Result<Pki
         .map_err(other)?
 }
 
-fn added_issuing(app: &AppHandle, request: IssuingAddition) -> Result<PkiView, Failure> {
+fn added_issuing(app: &AppHandle, mut request: IssuingAddition) -> Result<PkiView, Failure> {
+    // Wiped however this ends, also where it ends before the root is opened.
+    let root_pin = Zeroizing::new(std::mem::take(&mut request.root_pin));
     let lock = app.state::<KeyLock>();
     let _keys = lock.wait();
 
@@ -317,7 +320,7 @@ fn added_issuing(app: &AppHandle, request: IssuingAddition) -> Result<PkiView, F
     // Opened without a word to the window: the root signs last, once the
     // new key is made, and only then wants its touch.
     let root = locate_ca(&store, CaRole::Root, &request.root)
-        .and_then(|key| key.open(Zeroizing::new(request.root_pin)))
+        .and_then(|key| key.open(root_pin))
         .map_err(|failure| failure.on_key(root_serial))?;
 
     let issuing = make_issuing(app, &root, root_serial, &request.key)
@@ -505,9 +508,13 @@ pub async fn reset_key(app: AppHandle, serial: u32) -> Result<(), Failure> {
 /// tells: keys without a certificate and certificates that cannot be read,
 /// in the slots other than 9c.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResetInventory {
     keys: Vec<String>,
     certificates: Vec<String>,
+    /// Whether the YubiKey could say which slots hold a key: firmware
+    /// older than 5.3 cannot.
+    keys_told: bool,
 }
 
 /// Asked for once, as a reset is put to its user, so that the question
@@ -518,13 +525,23 @@ pub fn reset_inventory(
     lock: tauri::State<'_, KeyLock>,
     serial: u32,
 ) -> Result<Option<ResetInventory>, String> {
-    let Some(_idle) = lock.now() else {
-        return Ok(None);
+    // The window's own look at the keys has them for a moment every few
+    // seconds. That is waited out, briefly; a signature is not.
+    let started = std::time::Instant::now();
+    let _idle = loop {
+        if let Some(idle) = lock.now() {
+            break idle;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(2) {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     };
     let found = device::unlisted_contents_unless_busy(serial).map_err(|e| e.to_string())?;
     Ok(found.map(|unlisted| ResetInventory {
         keys: unlisted.keys,
         certificates: unlisted.certificates,
+        keys_told: unlisted.keys_told,
     }))
 }
 
@@ -549,7 +566,8 @@ async fn with_keys(
 fn folder_failed(error: yca_core::Error) -> Failure {
     other(format!(
         "the CA was created on its YubiKey, but the workspace folder could not be made: {error}. \
-         Cancel and start from the connected YubiKeys instead; they hold the new CA"
+         Cancel, then choose Start from connected YubiKeys… (under Switch, where a workspace is \
+         open): they hold the new CA"
     ))
 }
 

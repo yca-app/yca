@@ -402,10 +402,38 @@ mod tests {
             holds_private_key: true,
             purpose: "private key of the certificate",
         };
+        // A derived `Debug` printed the contents as bytes, the PEM header
+        // `-----B` among them.
         let printed = format!("{file:?}");
+        assert!(printed.contains("<private key>"), "{printed}");
+        assert!(!printed.contains("45, 45, 45, 45, 45, 66"), "{printed}");
         let key_text = std::str::from_utf8(&pem).unwrap().lines().nth(1).unwrap();
         assert!(!printed.contains(key_text), "{printed}");
-        assert!(!printed.contains("90, 90"), "{printed}");
+        let at = time::OffsetDateTime::now_utc();
+        let key = || rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let root = crate::Authority::create_root("Test Root CA", key(), at).unwrap();
+        let request = crate::LeafRequest::tls_client("laptop").unwrap();
+        let issued = root.issue(&request, &key(), at).unwrap();
+        let source = format!(
+            "{:?}",
+            ExportSource {
+                issued: &issued,
+                private_key_der: Some(&der),
+            }
+        );
+        assert!(source.contains("<private key>"), "{source}");
+        assert!(!source.contains("90, 90"), "{source}");
+        let repack = format!(
+            "{:?}",
+            crate::store::Repack {
+                form: ExportForm::Pkcs12,
+                opens: Some("battery staple"),
+                password: Some("correct horse"),
+                encryption: P12Encryption::Modern,
+            }
+        );
+        assert!(!repack.contains("battery staple"), "{repack}");
+        assert!(!repack.contains("correct horse"), "{repack}");
 
         let options = P12Options {
             password: "correct horse",

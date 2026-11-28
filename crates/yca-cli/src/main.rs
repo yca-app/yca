@@ -912,6 +912,12 @@ fn devices() -> Result<()> {
                 "  note: slot 9c holds a key without a certificate, probably from an \
                  interrupted setup"
             );
+        } else if key
+            .occupied_slots
+            .iter()
+            .any(|slot| slot.is_signature_slot && !slot.readable)
+        {
+            say!("  note: slot 9c holds a certificate that cannot be read");
         } else if key.ca.is_none() && key.signature_slot_holds_certificate() {
             say!("  note: slot 9c holds a certificate that is not a CA");
         }
@@ -951,9 +957,10 @@ fn issue(
     let target = target(folder.as_ref(), export_args.out.as_deref())?;
 
     let authority = open_ca(role, serial, store.as_ref())?;
-    let key = algorithm.generate()?;
+    // The new private key, wiped when it goes.
+    let key = Zeroizing::new(algorithm.generate()?);
     let now = OffsetDateTime::now_utc();
-    let issued = sign(&authority, |ca| ca.issue(&request, &key, now))?;
+    let issued = sign(&authority, |ca| ca.issue(&request, &*key, now))?;
     let files = bundle(
         export_args,
         &issued,
@@ -1235,7 +1242,7 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
         if let Some(ca) = store.ca(role) {
             say!(
                 "{role}: \"{}\" on YubiKey {}, valid until {}",
-                ca.subject,
+                yca_core::with_hidden_shown(&ca.subject),
                 ca.yubikey,
                 ca.not_after.date()
             );
@@ -1244,7 +1251,7 @@ fn list(dir: &Path, group: Option<&str>) -> Result<()> {
     for ca in store.retired() {
         say!(
             "replaced issuing CA: \"{}\", valid until {}{}",
-            ca.subject,
+            yca_core::with_hidden_shown(&ca.subject),
             ca.not_after.date(),
             match ca.revoked_at {
                 Some(at) => format!(", revoked on {}", at.date()),
@@ -1337,7 +1344,8 @@ fn reissue(
     // checked; then it says where they can be changed.
     let mut request = LeafRequest::for_profile(old.profile, &names).map_err(|e| match e {
         Error::InvalidRequest(why) if renewing => anyhow!(
-            "{}. A renewal keeps the names; give the certificate others with --name",
+            "a renewal keeps the names, and one of them cannot be signed again: {}. Give the \
+             certificate other names with --name",
             why.trim_end_matches('.')
         ),
         e => e.into(),
@@ -1436,7 +1444,10 @@ fn group(dir: &Path, serials: &[String], name: Option<&str>) -> Result<()> {
         );
         let record = record.clone();
         if let Some(folder) = store.certificate_location(&record) {
-            say!("              its files are in {}", folder.display());
+            say!(
+                "              its files are in {}",
+                yca_core::with_hidden_shown(&folder.display().to_string())
+            );
         }
     }
     answer_with_workspace(&store)
@@ -2391,8 +2402,8 @@ fn demo(hosts: &[String], export_args: &ExportArgs, algorithm: Algorithm) -> Res
     let root = Authority::create_root("yca demo Root CA", algorithm.generate()?, now)?;
     let issuing = root.create_issuing("yca demo Issuing CA", algorithm.generate()?, now)?;
 
-    let server_key = algorithm.generate()?;
-    let server = issuing.issue(&LeafRequest::tls_server(hosts)?, &server_key, now)?;
+    let server_key = Zeroizing::new(algorithm.generate()?);
+    let server = issuing.issue(&LeafRequest::tls_server(hosts)?, &*server_key, now)?;
 
     target.write_all(&bundle(
         export_args,

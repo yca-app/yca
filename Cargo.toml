@@ -11,7 +11,7 @@ repository = "https://github.com/yca-app/yca"
 
 [workspace.dependencies]
 yca-core = { path = "crates/yca-core" }
-rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "aws_lc_rs", "pem", "x509-parser"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "aws_lc_rs", "pem", "x509-parser", "zeroize"] }
 time = { version = "0.3", features = ["serde-well-known"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"

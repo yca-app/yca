@@ -2106,7 +2106,9 @@ fn take(dir: &Path) -> Result<Held, Error> {
 /// found beside. Handed out together, the two could not be used.
 fn key_belongs(key_der: &[u8], certificate_der: &[u8], serial: &str) -> Result<(), Error> {
     let certificate = parse(certificate_der)?;
+    // Wiped when it goes, as the key it was read from.
     let belongs = KeyPair::try_from(key_der)
+        .map(Zeroizing::new)
         .is_ok_and(|key| certificate.public_key().raw == key.subject_public_key_info().as_slice());
     if belongs {
         Ok(())

@@ -13,7 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,11 @@ pub(crate) struct Desk {
 /// What a connection needs of the window. Apart from the app there is a
 /// stand-in for tests.
 trait Window {
+    /// A name for a request that no other has had. The window knows a
+    /// request by it, and so does the desk that routes its answers: it is
+    /// the app's, not one that a program chose and another program could
+    /// choose too.
+    fn new_id(&self) -> String;
     /// Passes a request to the window. What the window says to it comes
     /// back through `told`.
     fn show(&self, request: &Request, told: mpsc::Sender<Event>) -> Result<(), String>;
@@ -89,6 +94,11 @@ trait Window {
 }
 
 impl Window for AppHandle {
+    fn new_id(&self) -> String {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed).to_string()
+    }
+
     fn show(&self, request: &Request, told: mpsc::Sender<Event>) -> Result<(), String> {
         let desk = self.state::<Desk>();
         // An app that was started for this request needs a moment.
@@ -352,6 +362,11 @@ fn converse(window: &impl Window, mut answers: UnixStream, reading: UnixStream) 
             let said = match serde_json::from_str::<Request>(&line) {
                 Ok(mut request) => {
                     request.from = shown_name(&request.from);
+                    // Under the id a program chose, another program could
+                    // have been sent its answers, or taken its request back
+                    // by hanging up. Its answers carry no id: the program
+                    // never sees this one.
+                    request.id = window.new_id();
                     match window.show(&request, tell.clone()) {
                         Ok(()) => {
                             with_window = Some(request.id);
@@ -413,6 +428,9 @@ mod tests {
     /// the test says so.
     #[derive(Default)]
     struct Stand {
+        /// How many ids it has given out: the requests get 1, 2, 3 and on,
+        /// as a test that numbers its own requests so would name them.
+        given: AtomicUsize,
         shown: Mutex<Vec<(String, mpsc::Sender<Event>)>>,
         log: Mutex<Vec<String>>,
         /// Who each request that was shown is said to be from.
@@ -447,6 +465,9 @@ mod tests {
     }
 
     impl Window for Arc<Stand> {
+        fn new_id(&self) -> String {
+            (self.given.fetch_add(1, Ordering::SeqCst) + 1).to_string()
+        }
         fn show(&self, request: &Request, told: mpsc::Sender<Event>) -> Result<(), String> {
             self.names.lock().unwrap().push(request.from.clone());
             self.note(format!("show {}", request.id));
@@ -488,12 +509,18 @@ mod tests {
 
     /// A program connected to a window that is stood in for.
     fn connected() -> (Arc<Stand>, UnixStream, BufReader<UnixStream>) {
-        let (program, app) = UnixStream::pair().unwrap();
         let stand = Arc::new(Stand::default());
+        let (program, answers) = connected_to(&stand);
+        (stand, program, answers)
+    }
+
+    /// Another program connected to the same window.
+    fn connected_to(stand: &Arc<Stand>) -> (UnixStream, BufReader<UnixStream>) {
+        let (program, app) = UnixStream::pair().unwrap();
         let window = stand.clone();
         std::thread::spawn(move || serve(&window, app));
         let answers = BufReader::new(program.try_clone().unwrap());
-        (stand, program, answers)
+        (program, answers)
     }
 
     fn heard(answers: &mut BufReader<UnixStream>) -> Reply {
@@ -541,6 +568,32 @@ mod tests {
         );
         stand.wait_for(5);
         assert_eq!(stand.log()[4], "settled 2");
+    }
+
+    #[test]
+    fn a_request_is_known_by_the_apps_own_id_not_by_the_programs() {
+        // Two programs give their requests the same id; the second may
+        // have guessed the first's.
+        let stand = Arc::new(Stand::default());
+        let (mut first, mut first_hears) = connected_to(&stand);
+        first.write_all(request("7").as_bytes()).unwrap();
+        stand.wait_for(1);
+        let (mut second, mut second_hears) = connected_to(&stand);
+        second.write_all(request("7").as_bytes()).unwrap();
+        stand.wait_for(2);
+        assert_eq!(stand.log(), ["show 1", "show 2"]);
+
+        // What the window says to each reaches that one alone.
+        stand.answer("1", Reply::Declined);
+        assert_eq!(heard(&mut first_hears), Reply::Declined);
+        stand.answer("2", Reply::Queued);
+        assert_eq!(heard(&mut second_hears), Reply::Queued);
+
+        // And the second hanging up takes back its own request only.
+        drop(second);
+        drop(second_hears);
+        stand.wait_for(4);
+        assert_eq!(stand.log(), ["show 1", "show 2", "settled 1", "gone 2"]);
     }
 
     #[test]
@@ -619,7 +672,7 @@ mod tests {
         assert!(closed(&mut answers));
         stand.wait_for(2);
         // None of them was shown, and the first is taken back.
-        assert_eq!(stand.log(), ["show first", "gone first"]);
+        assert_eq!(stand.log(), ["show 1", "gone 1"]);
     }
 
     #[test]
@@ -679,6 +732,13 @@ mod tests {
             programs.push(program);
         }
         stand.wait_for(MOST_CONNECTIONS);
+        let shown = || {
+            stand
+                .log()
+                .iter()
+                .filter(|entry| entry.starts_with("show "))
+                .count()
+        };
 
         // One more is told why it is turned away, and its request is shown
         // to nobody.
@@ -689,18 +749,14 @@ mod tests {
             matches!(heard(&mut answers), Reply::Failed { message } if message.contains("requests open already"))
         );
         assert!(closed(&mut answers));
-        assert!(!stand.log().contains(&"show late".to_owned()));
+        assert_eq!(shown(), MOST_CONNECTIONS);
 
         // Once one of the others has gone, there is room again.
         drop(programs.pop());
         stand.wait_for(MOST_CONNECTIONS + 1);
         let started = Instant::now();
         let mut again = 0;
-        while !stand
-            .log()
-            .iter()
-            .any(|entry| entry.starts_with("show again"))
-        {
+        while shown() == MOST_CONNECTIONS {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
                 "{:?}",

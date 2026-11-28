@@ -200,6 +200,14 @@ pub struct SignRequest {
     pin: String,
 }
 
+impl SignRequest {
+    /// The request that gets the certificate: the one the window read and
+    /// showed, and no file.
+    fn signing_request(&self) -> Result<SigningRequest, Failure> {
+        Ok(SigningRequest::parse(self.request.as_bytes())?)
+    }
+}
+
 /// Issues a certificate for the key in a device's request. The device
 /// made the key and keeps it; nothing but certificates is written out.
 #[tauri::command]
@@ -209,8 +217,8 @@ pub async fn sign_request(app: AppHandle, request: SignRequest) -> Result<Issued
         .map_err(other)?
 }
 
-fn sign_csr(app: &AppHandle, request: SignRequest) -> Result<Issued, Failure> {
-    let pin = Zeroizing::new(request.pin);
+fn sign_csr(app: &AppHandle, mut request: SignRequest) -> Result<Issued, Failure> {
+    let pin = Zeroizing::new(std::mem::take(&mut request.pin));
     let lock = app.state::<KeyLock>();
     let _signing = lock.wait();
 
@@ -220,7 +228,7 @@ fn sign_csr(app: &AppHandle, request: SignRequest) -> Result<Issued, Failure> {
             "a .p12 file holds the private key, which stays in the device that made the request",
         ));
     }
-    let signing_request = SigningRequest::parse(request.request.as_bytes())?;
+    let signing_request = request.signing_request()?;
     let mut store = Store::open(&request.pki_path)?;
     let role = if request.sign_with_root {
         CaRole::Root
@@ -482,14 +490,27 @@ mod tests {
         let shown = read_request(path.to_string_lossy().into_owned()).unwrap();
 
         // Another request with the same names takes the file's place while
-        // the dialog is up. What the dialog hands on is still the one it
-        // read, for the key it showed.
+        // the dialog is up. The window hands on the one it read, as it
+        // sends it to be signed; a path along with it, as the window sent
+        // before, is not looked at. What gets the certificate is the
+        // request for the key the dialog showed.
         fs::write(&path, request(&key())).unwrap();
         let now_in_file = read_request(path.to_string_lossy().into_owned()).unwrap();
         assert_ne!(now_in_file.key_sha256, shown.key_sha256);
-        let handed_on = SigningRequest::parse(shown.request.as_bytes()).unwrap();
-        assert_eq!(handed_on.key_sha256(), shown.key_sha256);
-        assert_eq!(handed_on.names(), ["switch.example"]);
+        let handed_on: SignRequest = serde_json::from_value(serde_json::json!({
+            "pkiPath": dir.path().join("pki"),
+            "request": shown.request,
+            "csrPath": path,
+            "profile": "tls-server",
+            "names": ["switch.example"],
+            "signWithRoot": false,
+            "ca": "",
+            "pin": "",
+        }))
+        .unwrap();
+        let signed = handed_on.signing_request().unwrap();
+        assert_eq!(signed.key_sha256(), shown.key_sha256);
+        assert_eq!(signed.names(), ["switch.example"]);
     }
 
     #[test]

@@ -626,7 +626,9 @@ fn a_request_is_kept_as_it_was_read_with_the_fingerprint_of_its_key() {
     let mut with_more = first.der().to_vec();
     with_more.extend_from_slice(b"and something after it");
     let kept = SigningRequest::parse(&with_more).unwrap().pem();
-    assert!(kept.starts_with("-----BEGIN CERTIFICATE REQUEST-----"));
+    let block = pem::parse(&kept).unwrap();
+    assert_eq!(block.tag(), "CERTIFICATE REQUEST");
+    assert_eq!(block.contents(), first.der().as_ref());
     let again = SigningRequest::parse(kept.as_bytes()).unwrap();
     assert_eq!(again.key_sha256(), read.key_sha256());
     assert_eq!(again.names(), read.names());

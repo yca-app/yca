@@ -448,10 +448,10 @@ export default function App() {
   // dialog that installs it. That dialog is something the person is in
   // the middle of like any other, and waits its turn like any other.
   const updates = useUpdates({
-    occupied: elsewhere,
     makeRoom: () => {
       if (resting) setSigning(false);
     },
+    requestTurn: () => void showNext.current(),
   });
   const occupied = elsewhere || updates.open;
   // The functions below are kept in refs: the listener is set up once and
@@ -459,6 +459,12 @@ export default function App() {
   // something. `seen` is the window as of the last time it was drawn.
   const seen = useRef({ occupied, resting });
   seen.current = { occupied, resting };
+  // A dialog that is being brought up has the window from that moment,
+  // before the window is drawn anew and says so: two that are brought up
+  // in the same moment would otherwise both come up.
+  const claim = () => {
+    seen.current = { ...seen.current, occupied: true };
+  };
   // Whether a request is being worked out this very moment.
   const working = useRef(false);
   // The request that is being worked out, and whether its program has gone
@@ -651,6 +657,7 @@ export default function App() {
     // A result that was only standing there to be read gives way.
     if (seen.current.resting) setSigning(false);
     if (workspace && workspace.path !== pki?.path) adopted(workspace);
+    claim();
     show();
     reply({ state: "shown" });
     if (wanted.kind === "setup") reply({ state: "done", result: { opened: true } });
@@ -666,7 +673,13 @@ export default function App() {
     try {
       while (!seen.current.occupied) {
         const request = waiting.current.shift();
-        if (!request) break;
+        // With no request waiting, the update dialog asked for from the
+        // menu has its turn, if it waits for one: from here alone, so that
+        // the two never come up together.
+        if (!request) {
+          if (updates.takeTurn()) claim();
+          break;
+        }
         preparing.current = { id: request.id, gone: false };
         try {
           if (await putBefore.current(request)) break;

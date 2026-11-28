@@ -62,14 +62,34 @@ function kept(): NewVersion | null {
   }
 }
 
-/** Whether version `a` is newer than version `b`, going by their numbers. */
+/** Whether version `a` is newer than version `b`, in the order of Semantic
+ *  Versioning: by their three numbers, and a release after its
+ *  pre-releases, 1.0.1 after 1.0.1-rc.1. */
 function newer(a: string, b: string): boolean {
-  const numbers = (version: string) =>
-    version.split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0);
-  const [left, right] = [numbers(a), numbers(b)];
-  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
-    const [x, y] = [left[at] ?? 0, right[at] ?? 0];
-    if (x !== y) return x > y;
+  const parse = (version: string) => {
+    const plain = version.split("+")[0];
+    const dash = plain.indexOf("-");
+    const numbers = (dash < 0 ? plain : plain.slice(0, dash))
+      .split(".")
+      .map((part) => Number.parseInt(part, 10) || 0);
+    return { numbers, pre: dash < 0 ? [] : plain.slice(dash + 1).split(".") };
+  };
+  const [x, y] = [parse(a), parse(b)];
+  for (let at = 0; at < 3; at += 1) {
+    const [p, q] = [x.numbers[at] ?? 0, y.numbers[at] ?? 0];
+    if (p !== q) return p > q;
+  }
+  if (x.pre.length === 0 || y.pre.length === 0) return x.pre.length === 0 && y.pre.length > 0;
+  for (let at = 0; at < Math.max(x.pre.length, y.pre.length); at += 1) {
+    const [p, q] = [x.pre[at], y.pre[at]];
+    // Fewer parts, all of them the same: the earlier one.
+    if (p === undefined || q === undefined) return q === undefined;
+    if (p === q) continue;
+    const [pNumber, qNumber] = [/^\d+$/.test(p), /^\d+$/.test(q)];
+    if (pNumber && qNumber) return Number(p) > Number(q);
+    // A number comes before a word.
+    if (pNumber !== qNumber) return qNumber;
+    return p > q;
   }
   return false;
 }
@@ -188,19 +208,24 @@ type Phase =
  * Opened from the menu, it asks first and says that it does.
  */
 export function useUpdates({
-  occupied,
   makeRoom,
+  requestTurn,
 }: {
-  /** The person is in the middle of something else in the window. */
-  occupied: boolean;
   /** Puts away a result that was only standing there to be read. */
   makeRoom: () => void;
+  /** Asks the window for the dialog's turn, which it gives with
+   *  `takeTurn` once nothing else is up or about to come up. */
+  requestTurn: () => void;
 }): {
   /** Whether the dialog is up. */
   open: boolean;
   /** The line for the window, if there is something to say. */
   notice: React.ReactNode;
   dialog: React.ReactNode;
+  /** Brings up the dialog that waits for its turn, asked for from the
+   *  menu. Says whether it did. The window gives the turns: a request from
+   *  an agent and this dialog must not come up at the same moment. */
+  takeTurn: () => boolean;
 } {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   // The newer version the app knows of: what the line in the window and
@@ -318,11 +343,11 @@ export function useUpdates({
     },
     [found, look],
   );
-  const now = useRef({ occupied, open, show });
-  now.current = { occupied, open, show };
+  const now = useRef({ open, show, requestTurn });
+  now.current = { open, show, requestTurn };
 
-  // "Check for Updates…" in the menu. Chosen while the person is in the
-  // middle of something, it waits until they are done.
+  // "Check for Updates…" in the menu. The dialog waits for its turn, which
+  // is at once unless the person is in the middle of something.
   const wanted = useRef(false);
   useEffect(() => {
     let stop: (() => void) | undefined;
@@ -330,8 +355,8 @@ export function useUpdates({
     void api
       .onCheckForUpdates(() => {
         if (now.current.open) return;
-        if (now.current.occupied) wanted.current = true;
-        else now.current.show(true);
+        wanted.current = true;
+        now.current.requestTurn();
       })
       .then((stopListening) => {
         if (gone) stopListening();
@@ -342,11 +367,12 @@ export function useUpdates({
       stop?.();
     };
   }, []);
-  useEffect(() => {
-    if (occupied || open || !wanted.current) return;
+  const takeTurn = useCallback(() => {
+    if (!wanted.current || now.current.open) return false;
     wanted.current = false;
-    show(true);
-  }, [occupied, open, show]);
+    now.current.show(true);
+    return true;
+  }, []);
 
   const install = useCallback(async () => {
     if (!found) return;
@@ -392,7 +418,7 @@ export function useUpdates({
     else localStorage.setItem(AUTO, "off");
   };
 
-  if (!status?.available) return { open: false, notice: null, dialog: null };
+  if (!status?.available) return { open: false, notice: null, dialog: null, takeTurn };
 
   // While it is downloaded and put in place the dialog stays. A download
   // can be given up with its own button; what is put in place is seen
@@ -605,5 +631,5 @@ export function useUpdates({
     </Dialog>
   );
 
-  return { open, notice, dialog };
+  return { open, notice, dialog, takeTurn };
 }

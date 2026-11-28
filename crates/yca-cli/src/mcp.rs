@@ -227,8 +227,9 @@ impl Server {
                 }
                 // A workspace that is there gets the issuing CA it lacks.
                 // Never one in place of an issuing CA it has: that is a
-                // person's to decide.
-                crate::adopt(&dir, root_device, issuing_device, false)?;
+                // person's to decide; and never a new workspace, should
+                // this one be gone by the time the YubiKeys are looked at.
+                crate::adopt(&dir, root_device, issuing_device, false, false)?;
                 Ok(serde_json::to_value(view::workspace(&Store::open(&dir)?)?)?)
             }
             "set_group" => {
@@ -502,8 +503,8 @@ fn reach_the_app(request: &Request) -> Result<Desk> {
         }
     }
     bail!(
-        "The CA for YubiKey app is not running, and this needs the person at its window: a \
-         signature takes their PIN and their touch. Ask them to open the app, then try again."
+        "The CA for YubiKey app is not running, and this needs the person at its window. Ask \
+         them to open the app, then try again."
     )
 }
 

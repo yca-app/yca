@@ -555,7 +555,8 @@ export default function App() {
         // Where a workspace goes is the program's to propose and the
         // person's to agree to: a folder is made there and written to.
         const folder = request.workspace;
-        if (folder === null) return failed(t.agent.noFolder);
+        // Named in full: a place is not found from wherever the app runs.
+        if (folder === null || !folder.startsWith("/")) return failed(t.agent.noFolder);
         // What it would be started from is looked at now, and the question
         // names it: the root CA, and the issuing CA that comes along.
         let keys: AdoptionKeys;
@@ -579,11 +580,9 @@ export default function App() {
             confirm: t.agent.adoptConfirm,
             plain: true,
             run: async () => {
-              // Exactly the YubiKeys the question named.
-              const started = await api.adoptPki(folder, {
-                root: keys.root.serial,
-                issuing: keys.issuing?.serial ?? null,
-              });
+              // Exactly the CAs the question named, on the YubiKeys it
+              // named.
+              const started = await api.adoptPki(folder, keys.taken);
               // The window is on its way to the workspace that was just
               // started. It is shown in the same breath in which the
               // question closes, when this is handed on as done.

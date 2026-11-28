@@ -438,10 +438,21 @@ export type AgentAsk =
   | { kind: "adopt"; rootDevice: number | null; issuingDevice: number | null };
 
 /** The YubiKeys a workspace is started from: the one with the root CA, and
- *  the one with its issuing CA where that comes along. */
+ *  the one with its issuing CA where that comes along. `taken` names the
+ *  CAs on them as the app wants them back when the person agrees. */
 export interface AdoptionKeys {
   root: Device;
   issuing: Device | null;
+  taken: TakenCas;
+}
+
+/** The CAs a workspace is started from, by the serial numbers of their
+ *  YubiKeys and the fingerprints of their certificates. */
+export interface TakenCas {
+  root: number;
+  rootSha256: string;
+  issuing: number | null;
+  issuingSha256: string | null;
 }
 
 export interface AgentRequest {
@@ -660,7 +671,7 @@ export const api = {
    * Starts a PKI folder at `path` from the CAs on the connected YubiKeys.
    * Reads the keys only; no PIN.
    */
-  adoptPki: (path: string, shown?: { root: number; issuing: number | null }): Promise<Pki> =>
+  adoptPki: (path: string, shown?: TakenCas): Promise<Pki> =>
     inApp ? invoke("adopt_pki", { path, shown: shown ?? null }) : sample.adopt(path),
   /**
    * The connected YubiKeys a workspace would be started from if it were
@@ -1362,7 +1373,16 @@ const sample = {
         key.ca.signedByRoot !== false &&
         (issuingDevice === null || key.serial === issuingDevice),
     );
-    return { root, issuing: issuing ?? null };
+    return {
+      root,
+      issuing: issuing ?? null,
+      taken: {
+        root: root.serial,
+        rootSha256: "3F 9A 21 C4",
+        issuing: issuing?.serial ?? null,
+        issuingSha256: issuing ? "A1 5C 08 E3" : null,
+      },
+    };
   },
   pki: async (path: string): Promise<Pki> => {
     previewHasPki = true;

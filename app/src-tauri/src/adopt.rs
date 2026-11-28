@@ -7,27 +7,33 @@
 use serde::{Deserialize, Serialize};
 use yca_core::device::{self, CaRole, Devices};
 use yca_core::view::{self, DeviceView};
-use yca_core::{Store, issuing_ca_belongs};
+use yca_core::{Store, issuing_ca_belongs, sha256_fingerprint};
 
 use crate::{KeyLock, PkiView, pki_view};
 
-/// The YubiKeys a workspace is started from, by serial number: the one
-/// with the root CA, and the one with its issuing CA where that comes
-/// along.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// The CAs a workspace is started from: the one on the YubiKey with the
+/// root CA, and the one on the YubiKey with its issuing CA where that comes
+/// along. Each by the serial number of its YubiKey and the fingerprint of
+/// its certificate, which is what holds a person's yes to what they saw:
+/// a YubiKey can be given another CA while the question is up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Taken {
     root: u32,
+    root_sha256: String,
     #[serde(default)]
     issuing: Option<u32>,
+    #[serde(default)]
+    issuing_sha256: Option<String>,
 }
 
 /// Starts a PKI folder at `path` from the root CA on a connected YubiKey,
 /// and takes along the issuing CA if its YubiKey is connected too.
 ///
 /// `shown` is for a workspace that a program asked for and a person agreed
-/// to: the YubiKeys the question named. Then exactly those CAs are taken
-/// and no other, and the folder has to be a new or an empty one, because
-/// the program chose it.
+/// to: the CAs the question named. Then exactly those CAs are taken and no
+/// other, and the folder has to be named in full and be a new or an empty
+/// one, because the program chose it.
 #[tauri::command(async)]
 pub fn adopt_pki(
     lock: tauri::State<'_, KeyLock>,
@@ -36,14 +42,15 @@ pub fn adopt_pki(
 ) -> Result<PkiView, String> {
     let _keys = lock.wait();
     let found = device::list_devices().map_err(|e| e.to_string())?;
-    let store = start(&path, &found, shown, &keep_attestation)?;
+    let store = start(&path, &found, shown.as_ref(), &keep_attestation)?;
     pki_view(&store)
 }
 
 /// What a workspace would be started from if a program asked for one now:
 /// the connected YubiKey with the root CA and the one with its issuing
-/// CA, as the window shows them. `root_device` and `issuing_device` name
-/// them by serial number where the program did. Reads only.
+/// CA, as the window shows them, and what the window hands back when the
+/// person agrees. `root_device` and `issuing_device` name them by serial
+/// number where the program did. Reads only.
 #[tauri::command(async)]
 pub fn adoption_keys(
     lock: tauri::State<'_, KeyLock>,
@@ -60,15 +67,20 @@ pub fn adoption_keys(
     };
     let root = key(taken.root).expect("it was found among them just now");
     let issuing = taken.issuing.and_then(key);
-    Ok(AdoptionKeys { root, issuing })
+    Ok(AdoptionKeys {
+        root,
+        issuing,
+        taken,
+    })
 }
 
 /// The YubiKeys a workspace would be started from, as the window shows
-/// them.
+/// them, and the CAs on them as the window hands them back.
 #[derive(Serialize)]
 pub struct AdoptionKeys {
     root: DeviceView,
     issuing: Option<DeviceView>,
+    taken: Taken,
 }
 
 /// Which connected YubiKeys a workspace is started from: the one with
@@ -97,23 +109,21 @@ fn taken(found: &Devices, root: Option<u32>, issuing: Option<u32>) -> Result<Tak
                 .as_ref()
                 .expect("select_ca returns a key with a CA");
             issuing_ca_belongs(root_der, &ca.certificate_der).map_err(|e| e.to_string())?;
-            Some(serial)
+            Some((serial, sha256_fingerprint(&ca.certificate_der)))
         }
-        None => found
-            .usable
-            .iter()
-            .find(|device| {
-                device.describes_its_keys
-                    && device.ca.as_ref().is_some_and(|ca| {
-                        ca.role == CaRole::Issuing
-                            && issuing_ca_belongs(root_der, &ca.certificate_der).is_ok()
-                    })
-            })
-            .map(|device| device.serial),
+        None => found.usable.iter().find_map(|device| {
+            let ca = device.ca.as_ref()?;
+            (device.describes_its_keys
+                && ca.role == CaRole::Issuing
+                && issuing_ca_belongs(root_der, &ca.certificate_der).is_ok())
+            .then(|| (device.serial, sha256_fingerprint(&ca.certificate_der)))
+        }),
     };
     Ok(Taken {
         root: device.serial,
-        issuing,
+        root_sha256: sha256_fingerprint(root_der),
+        issuing: issuing.as_ref().map(|(serial, _)| *serial),
+        issuing_sha256: issuing.map(|(_, sha256)| sha256),
     })
 }
 
@@ -127,7 +137,7 @@ type Attest<'a> = &'a dyn Fn(&Store, CaRole, u32);
 fn start(
     path: &str,
     found: &Devices,
-    shown: Option<Taken>,
+    shown: Option<&Taken>,
     attest: Attest<'_>,
 ) -> Result<Store, String> {
     if Store::exists(path) {
@@ -135,14 +145,28 @@ fn start(
     }
     let taken = match shown {
         // What the person was shown and agreed to, and nothing that
-        // turned up since: an issuing CA that was not named stays out.
+        // turned up since: an issuing CA that was not named stays out, and
+        // a YubiKey that holds another CA by now is not taken at all.
         Some(shown) => {
-            Store::can_start_afresh_in(path).map_err(|e| e.to_string())?;
-            let still = taken(found, Some(shown.root), shown.issuing)?;
-            Taken {
-                issuing: shown.issuing,
-                ..still
+            // A place a program named is taken as it is named, and not
+            // from wherever the app happens to be running.
+            if !std::path::Path::new(path).is_absolute() {
+                return Err(format!(
+                    "{path} does not name a folder in full; nothing was started"
+                ));
             }
+            Store::can_start_afresh_in(path).map_err(|e| e.to_string())?;
+            let now = taken(found, Some(shown.root), shown.issuing)?;
+            if now.root_sha256 != shown.root_sha256
+                || (shown.issuing.is_some() && now.issuing_sha256 != shown.issuing_sha256)
+            {
+                return Err(
+                    "the YubiKeys do not hold the CAs that were shown any more, so nothing was \
+                     started. Look at them again"
+                        .to_owned(),
+                );
+            }
+            shown.clone()
         }
         None => {
             Store::can_start_in(path).map_err(|e| e.to_string())?;
@@ -274,6 +298,20 @@ mod tests {
         }
     }
 
+    /// What a question shows: the root CA on one YubiKey and, if any, an
+    /// issuing CA on another.
+    fn shown(
+        root: (u32, &Authority<KeyPair>),
+        issuing: Option<(u32, &Authority<KeyPair>)>,
+    ) -> Taken {
+        Taken {
+            root: root.0,
+            root_sha256: sha256_fingerprint(root.1.certificate_der()),
+            issuing: issuing.map(|(serial, _)| serial),
+            issuing_sha256: issuing.map(|(_, ca)| sha256_fingerprint(ca.certificate_der())),
+        }
+    }
+
     #[test]
     fn only_an_issuing_ca_of_this_pki_is_taken_along() {
         let cas = cas();
@@ -312,10 +350,7 @@ mod tests {
         ]);
         assert_eq!(
             taken(&keys, None, None).unwrap(),
-            Taken {
-                root: ROOT,
-                issuing: Some(ISSUING)
-            }
+            shown((ROOT, &cas.root), Some((ISSUING, &cas.issuing)))
         );
 
         // With two roots connected, one has to be named, and only its own
@@ -332,10 +367,7 @@ mod tests {
         );
         assert_eq!(
             taken(&two, Some(OTHER_ROOT), None).unwrap(),
-            Taken {
-                root: OTHER_ROOT,
-                issuing: None
-            }
+            shown((OTHER_ROOT, &cas.other_root), None)
         );
         // An issuing CA that is named has to be this root's.
         let said = taken(&two, Some(OTHER_ROOT), Some(ISSUING)).unwrap_err();
@@ -354,48 +386,71 @@ mod tests {
             yubikey(ROOT, CaRole::Root, &cas.root),
             yubikey(ISSUING, CaRole::Issuing, &cas.issuing),
         ]);
-        let shown = |root, issuing| Some(Taken { root, issuing });
+        let root_alone = shown((ROOT, &cas.root), None);
+        let both = shown((ROOT, &cas.root), Some((ISSUING, &cas.issuing)));
 
         // Shown the root alone, the person agreed to the root alone: the
         // issuing CA that is connected by now stays out.
-        let store = start(&folder("root"), &keys, shown(ROOT, None), &unattested).unwrap();
+        let store = start(&folder("root"), &keys, Some(&root_alone), &unattested).unwrap();
         assert!(store.ca(CaRole::Issuing).is_none());
         // Shown both, both are taken.
-        let store = start(
-            &folder("both"),
-            &keys,
-            shown(ROOT, Some(ISSUING)),
-            &unattested,
-        )
-        .unwrap();
+        let store = start(&folder("both"), &keys, Some(&both), &unattested).unwrap();
         assert_eq!(store.ca(CaRole::Root).unwrap().yubikey, ROOT);
         assert_eq!(store.ca(CaRole::Issuing).unwrap().yubikey, ISSUING);
 
         // If the YubiKeys are not what was shown any more, nothing is
-        // started, and no folder is made.
+        // started, and no folder is made: the issuing YubiKey gone, another
+        // root CA on the root's YubiKey with its own issuing CA, or with
+        // nothing more than that, and another issuing CA of the same root
+        // on the issuing YubiKey.
+        let at = OffsetDateTime::now_utc();
+        let second_issuing = cas.root.create_issuing("Issuing 2", key(), at).unwrap();
         let gone = connected(vec![yubikey(ROOT, CaRole::Root, &cas.root)]);
         let swapped = connected(vec![
             yubikey(ROOT, CaRole::Root, &cas.other_root),
-            yubikey(ISSUING, CaRole::Issuing, &cas.issuing),
+            yubikey(ISSUING, CaRole::Issuing, &cas.other_issuing),
         ]);
-        for changed in [&gone, &swapped] {
-            let refused = start(
-                &folder("changed"),
-                changed,
-                shown(ROOT, Some(ISSUING)),
-                &unattested,
-            );
+        let root_swapped = connected(vec![yubikey(ROOT, CaRole::Root, &cas.other_root)]);
+        let issuing_swapped = connected(vec![
+            yubikey(ROOT, CaRole::Root, &cas.root),
+            yubikey(ISSUING, CaRole::Issuing, &second_issuing),
+        ]);
+        for (changed, agreed) in [
+            (&gone, &both),
+            (&swapped, &both),
+            (&root_swapped, &root_alone),
+            (&issuing_swapped, &both),
+        ] {
+            let refused = start(&folder("changed"), changed, Some(agreed), &unattested);
             assert!(refused.is_err());
             assert!(!dir.path().join("changed").exists());
         }
+        let said = start(
+            &folder("changed"),
+            &root_swapped,
+            Some(&root_alone),
+            &unattested,
+        )
+        .unwrap_err();
+        assert!(
+            said.contains("do not hold the CAs that were shown"),
+            "{said}"
+        );
         let refused = start(
             &folder("changed"),
             &keys,
-            shown(OTHER_ROOT, None),
+            Some(&shown((OTHER_ROOT, &cas.other_root), None)),
             &unattested,
         );
         assert!(refused.is_err());
         assert!(!dir.path().join("changed").exists());
+
+        // A folder a program names is named in full, not found from
+        // wherever the app runs.
+        for relative in ["", "Documents/a workspace"] {
+            let said = start(relative, &keys, Some(&root_alone), &unattested).unwrap_err();
+            assert!(said.contains("does not name a folder in full"), "{said}");
+        }
     }
 
     #[test]
@@ -403,10 +458,8 @@ mod tests {
         let cas = cas();
         let dir = tempfile::tempdir().unwrap();
         let keys = connected(vec![yubikey(ROOT, CaRole::Root, &cas.root)]);
-        let shown = Some(Taken {
-            root: ROOT,
-            issuing: None,
-        });
+        let agreed = shown((ROOT, &cas.root), None);
+        let shown = Some(&agreed);
 
         // A folder with something in it: starting a workspace there would
         // write its own README over the one that is there.

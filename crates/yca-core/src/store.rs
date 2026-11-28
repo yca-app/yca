@@ -829,7 +829,7 @@ impl Store {
     pub fn ca_fingerprints(&self, role: CaRole) -> Result<Fingerprints, Error> {
         let der = self.ca_certificate_der(role)?;
         Ok(Fingerprints {
-            sha256: spaced_hex(&sha2::Sha256::digest(&der)),
+            sha256: sha256_fingerprint(&der),
             // The two crates each bring their own `Digest`.
             sha1: spaced_hex(&<sha1::Sha1 as sha1::Digest>::digest(&der)),
         })
@@ -2236,6 +2236,12 @@ fn key_identifier(certificate: &X509Certificate<'_>) -> Option<String> {
 
 /// Bytes as pairs of capital hexadecimal digits with spaces between, the
 /// way certificate fingerprints are shown.
+/// The SHA-256 fingerprint of a certificate, as the window shows it and
+/// as devices show it when they ask whether to trust one.
+pub fn sha256_fingerprint(der: &[u8]) -> String {
+    spaced_hex(&sha2::Sha256::digest(der))
+}
+
 fn spaced_hex(bytes: &[u8]) -> String {
     bytes
         .iter()

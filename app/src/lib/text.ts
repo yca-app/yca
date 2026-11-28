@@ -226,7 +226,7 @@ export const t = {
     noIssuing: "This workspace has no issuing CA.",
     noRoom: "The root CA of this workspace allows no CA below it, so it cannot get an issuing CA.",
     // A workspace that a program asks to be started from the YubiKeys.
-    noFolder: "Name the folder the workspace is to go into.",
+    noFolder: "Name the folder the workspace is to go into, as a full path.",
     adoptTitle: "Start a workspace in this folder?",
     adoptBody:
       "The app creates this folder and copies both CA certificates into it. Nothing on the YubiKeys changes, and you are not asked for a PIN.",

@@ -42,6 +42,6 @@ pub use setup::{
 pub use signer::YubiKeySigner;
 pub use store::{
     CaEntry, CertificateFolder, CrlStatus, Deleted, Fingerprints, Record, Renewal, Repack,
-    Repacked, RetiredCa, Status, Store, issuing_ca_belongs,
+    Repacked, RetiredCa, Status, Store, issuing_ca_belongs, sha256_fingerprint,
 };
 pub use turn::Turn;

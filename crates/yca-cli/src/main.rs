@@ -702,7 +702,7 @@ fn run(command: Command) -> Result<()> {
             root_device,
             issuing_device,
             replace_issuing,
-        } => adopt(&store, root_device, issuing_device, replace_issuing),
+        } => adopt(&store, root_device, issuing_device, replace_issuing, true),
         Command::List { store, group } => list(&store, group.as_deref()),
         Command::Group {
             store,
@@ -1050,18 +1050,33 @@ fn sign<T>(
 ///
 /// It needs no PIN and no touch, so it is not for putting one issuing CA
 /// in place of another: that happens only where `replace_issuing` says so,
-/// which a person at a terminal does and the MCP server never does.
+/// which a person at a terminal does and the MCP server never does. Nor
+/// does the MCP server start a workspace here: where it may not
+/// (`may_start`), a folder that is no workspace is refused, also one that
+/// stopped being one while the YubiKeys were looked at.
 fn adopt(
     dir: &Path,
     root_device: Option<u32>,
     issuing_device: Option<u32>,
     replace_issuing: bool,
+    may_start: bool,
 ) -> Result<()> {
+    let no_workspace = || {
+        anyhow!(
+            "{} is not a workspace folder; a new workspace is the person's to start",
+            dir.display()
+        )
+    };
+    if !may_start && !Store::exists(dir) {
+        return Err(no_workspace());
+    }
     let found = yubikeys()?;
 
     let mut store = if Store::exists(dir) {
         say!("Workspace folder {} already exists.", dir.display());
         Store::open(dir)?
+    } else if !may_start {
+        return Err(no_workspace());
     } else {
         let device = found
             .select_ca(CaRole::Root, root_device)

@@ -52,8 +52,8 @@ jobs:
     permissions:
       # To read the commit, and the releases that are out.
       contents: read
-      # To see that the commit has passed its checks.
-      checks: read
+      # To see that the workflow Checks has passed on the commit.
+      actions: read
     steps:
       # Actions are named by commit, so that a moved tag cannot change what
       # runs here.
@@ -61,14 +61,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # Passed in a run of the workflow Checks of this repository, started
+      # when this commit was pushed to main. A check is not enough, even one
+      # with the name of the job in that workflow: any app that may report
+      # checks on the repository can give one that name.
       - name: The commit has passed its checks
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
-            --jq '[.check_runs[] | select(.name == "Format, lints, tests and build")][0].conclusion // "not there"')
-          if [ "$conclusion" != "success" ]; then
-            echo "::error::The checks of this commit have not passed ($conclusion). A release is built from a commit that passed them."
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=100")
+          # The runs that count, newest first: of this very workflow, on
+          # this commit, started by its push to main of this repository.
+          counted=$(printf '%s' "$runs" | jq --arg sha "$GITHUB_SHA" --arg repository "$GITHUB_REPOSITORY" '
+            [.workflow_runs[] | select(
+              .path == ".github/workflows/checks.yml" and .head_sha == $sha
+              and .event == "push" and .head_branch == "main"
+              and .repository.full_name == $repository
+              and .head_repository.full_name == $repository)]')
+          if [ "$(printf '%s' "$counted" | jq 'any(.[]; .conclusion == "success")')" != "true" ]; then
+            state=$(printf '%s' "$counted" | jq -r '.[0] | .conclusion // .status // "not there"')
+            echo "::error::The checks of this commit have not passed ($state). A release is built from a commit that passed them."
             exit 1
           fi
 

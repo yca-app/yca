@@ -1954,7 +1954,9 @@ impl Store {
             })
             .collect();
         Ok(CrlStatus {
-            number: self.ca(role).map(|ca| ca.crl_number),
+            // The list's own number. The list of CAs may count otherwise,
+            // as `next_crl_number` explains.
+            number: list_number(&list).or(self.ca(role).map(|ca| ca.crl_number)),
             next_update: list.next_update().map(|time| time.to_datetime()),
             unlisted: revoked
                 .iter()
@@ -1980,12 +1982,39 @@ impl Store {
         })
     }
 
-    /// The number the next revocation list of a CA has to carry.
+    /// The number the next revocation list of a CA has to carry: one more
+    /// than that of the last list it signed.
+    ///
+    /// The list of CAs counts them, and the list on file carries its own
+    /// number. Mostly the two agree. But the list of CAs is a file like any
+    /// other, and may count fewer: put back from a backup, say, or left by
+    /// an earlier version of yca that stopped between writing a list and
+    /// counting it. A device that has a list takes one with a lower number
+    /// for an older list, so the higher of the two counts is the one that
+    /// goes on.
     pub fn next_crl_number(&self, role: CaRole) -> Result<u64, Error> {
         let ca = self
             .ca(role)
             .ok_or_else(|| Error::Store(format!("this workspace has no {role} yet")))?;
-        Ok(ca.crl_number + 1)
+        let on_file = self.number_of_list_on_file(role).unwrap_or(0);
+        ca.crl_number.max(on_file).checked_add(1).ok_or_else(|| {
+            Error::Store(format!(
+                "the last revocation list of the {role} has the highest number yca can give, so \
+                 no list can follow it"
+            ))
+        })
+    }
+
+    /// The number of the revocation list on file for a CA, where this CA
+    /// signed it. A list that cannot be read, or that another CA signed,
+    /// says nothing about the lists of this one.
+    fn number_of_list_on_file(&self, role: CaRole) -> Option<u64> {
+        let der = read_pem(&self.dir.join(crl_file(role))).ok()?;
+        let (_, list) = CertificateRevocationList::from_der(&der).ok()?;
+        let ca_der = self.ca_certificate_der(role).ok()?;
+        list.verify_signature(parse(&ca_der).ok()?.public_key())
+            .ok()?;
+        list_number(&list)
     }
 
     /// Keeps a freshly signed revocation list as the current one of its
@@ -2285,6 +2314,19 @@ fn serial_number(certificate: &X509Certificate<'_>) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The number a revocation list carries, if it carries one. A number too
+/// large for yca to count with is taken for the highest it can: then no
+/// list can follow it, where otherwise one would be numbered as if it came
+/// before.
+fn list_number(list: &CertificateRevocationList<'_>) -> Option<u64> {
+    let digits = list.crl_number()?.to_u64_digits();
+    Some(match digits.as_slice() {
+        [] => 0,
+        [number] => *number,
+        _ => u64::MAX,
+    })
 }
 
 fn role_name(role: CaRole) -> &'static str {

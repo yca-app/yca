@@ -2967,6 +2967,56 @@ fn a_list_number_is_not_used_twice_when_a_list_could_not_be_written() {
 }
 
 #[test]
+fn the_next_list_comes_after_the_list_on_file_where_the_count_is_behind() {
+    // The list of CAs counts the lists of each CA, and it is a file like
+    // any other: put back from a backup, it counts fewer than were signed.
+    // So does one that an earlier version left when it stopped between
+    // the list and the count. The list on file carries its own number.
+    let mut pki = pki();
+    let at = now();
+    let first = pki.issuing.revocation_list(&[], 1, at).unwrap();
+    pki.store.save_crl(CaRole::Issuing, &first).unwrap();
+    let cas = pki.store.dir().join("ca.toml");
+    let counted_one = fs::read(&cas).unwrap();
+    for number in [2, 3] {
+        let list = pki.issuing.revocation_list(&[], number, at).unwrap();
+        pki.store.save_crl(CaRole::Issuing, &list).unwrap();
+    }
+    fs::write(&cas, &counted_one).unwrap();
+
+    let mut store = Store::open(pki.store.dir()).unwrap();
+    assert_eq!(store.ca(CaRole::Issuing).unwrap().crl_number, 1);
+    assert_eq!(
+        store.crl_status(CaRole::Issuing, at).unwrap().number,
+        Some(3)
+    );
+    // Devices may have list 3 already; a list 2 would be older to them.
+    assert_eq!(store.next_crl_number(CaRole::Issuing).unwrap(), 4);
+    let fourth = pki.issuing.revocation_list(&[], 4, at).unwrap();
+    store.save_crl(CaRole::Issuing, &fourth).unwrap();
+    assert_eq!(store.next_crl_number(CaRole::Issuing).unwrap(), 5);
+
+    // A list on file that this CA did not sign counts nothing, whatever
+    // its number.
+    let stranger = Authority::create_root("Stranger Root CA", key(), at).unwrap();
+    let foreign = stranger.revocation_list(&[], 99, at).unwrap();
+    fs::write(pki.store.dir().join("crl/issuing.crl.pem"), foreign.pem()).unwrap();
+    let store = Store::open(pki.store.dir()).unwrap();
+    assert_eq!(store.next_crl_number(CaRole::Issuing).unwrap(), 5);
+    assert_eq!(store.crl_status(CaRole::Issuing, at).unwrap().number, None);
+
+    // One of this CA's with the highest number there is leaves no number
+    // for a list after it, and none is made up.
+    let last = pki.issuing.revocation_list(&[], u64::MAX, at).unwrap();
+    fs::write(pki.store.dir().join("crl/issuing.crl.pem"), last.pem()).unwrap();
+    let store = Store::open(pki.store.dir()).unwrap();
+    assert!(matches!(
+        store.next_crl_number(CaRole::Issuing),
+        Err(Error::Store(why)) if why.contains("no list can follow it")
+    ));
+}
+
+#[test]
 fn a_replacement_that_was_stopped_halfway_is_finished_by_doing_it_again() {
     let mut pki = pki();
     let at = now();

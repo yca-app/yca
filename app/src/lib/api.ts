@@ -81,6 +81,9 @@ export interface Protected {
 export interface ResetInventory {
   keys: string[];
   certificates: string[];
+  /** Whether the YubiKey could say which slots hold a key: firmware older
+   *  than 5.3 cannot. */
+  keysTold: boolean;
 }
 
 export interface Devices {
@@ -1097,12 +1100,14 @@ const sample = {
     previewReset.add(serial);
   },
   // `?keys=odd`: the everyday YubiKey was used for other things before.
+  // `?keys=used`: the second YubiKey could not be asked just then.
   resetInventory: async (serial: number): Promise<ResetInventory | null> => {
     await pause(300);
+    if (previewKeys === "used" && serial === 30000006) return null;
     const used = previewKeys === "odd" && serial === previewIssuingCa.yubikey;
     return used && !previewReset.has(serial)
-      ? { keys: ["9d"], certificates: ["82"] }
-      : { keys: [], certificates: [] };
+      ? { keys: ["9d"], certificates: ["82"], keysTold: true }
+      : { keys: [], certificates: [], keysTold: true };
   },
   revokeReplacedCa: async (path: string, serial: string): Promise<Pki> => {
     previewRetired.find((ca) => ca.serial === serial)!.revokedAt = new Date().toISOString();

@@ -148,8 +148,11 @@ export default function App() {
 
   // Looks at a workspace again and shows what is there, unless the window
   // has moved on to another folder since. For what only follows the
-  // folder: a change by another program, or by a dialog of this one.
-  const lookAgain = useCallback(async (path: string) => {
+  // folder: a change by another program, or by a dialog of this one. A
+  // look that is only due to time, `quietly`, keeps what is shown if it
+  // fails: it may have come in the middle of another program's change,
+  // and a folder that went is noticed by the watch below all the same.
+  const lookAgain = useCallback(async (path: string, quietly = false) => {
     try {
       const found = await api.openPki(path);
       if (meant.current !== path) return;
@@ -158,7 +161,7 @@ export default function App() {
       setError(null);
       localStorage.setItem(REMEMBERED_FOLDER, path);
     } catch (reason) {
-      if (meant.current !== path) return;
+      if (quietly || meant.current !== path) return;
       meant.current = null;
       setPki(null);
       setError(`${t.couldNotOpen}: ${String(reason)}`);
@@ -193,9 +196,14 @@ export default function App() {
     }
   }, []);
 
+  // The window stays the person's until the folder they chose is open: a
+  // request that waited behind the dialog would otherwise come up for the
+  // workspace that is about to go, and be signed in the one that comes.
   const pickFolder = useCallback(async () => {
-    const path = await whileChoosing(() => api.pickFolder());
-    if (path) await openFolder(path);
+    await whileChoosing(async () => {
+      const path = await api.pickFolder();
+      if (path) await openFolder(path);
+    });
   }, [openFolder, whileChoosing]);
 
   // Takes a freshly started or extended PKI as the open one.
@@ -206,22 +214,25 @@ export default function App() {
     localStorage.setItem(REMEMBERED_FOLDER, result.path);
   }, []);
 
+  // The same until the new workspace is open.
   const startFromKeys = useCallback(
     async (name: string) => {
-      const path = await whileChoosing(() => api.pickNewFolder(t.adoptWhere, name));
-      if (!path) return;
-      // The window is on its way to this folder from here on. Looking at
-      // the YubiKeys may take a while, and if another workspace is opened
-      // in that time, that one stays.
-      meant.current = path;
-      try {
-        const started = await api.adoptPki(path);
-        if (meant.current === path) adopted(started);
-      } catch (reason) {
-        if (meant.current !== path) return;
-        meant.current = null;
-        setError(`${t.couldNotAdopt}: ${String(reason)}`);
-      }
+      await whileChoosing(async () => {
+        const path = await api.pickNewFolder(t.adoptWhere, name);
+        if (!path) return;
+        // The window is on its way to this folder from here on. Looking at
+        // the YubiKeys may take a while, and if another workspace is
+        // opened in that time, that one stays.
+        meant.current = path;
+        try {
+          const started = await api.adoptPki(path);
+          if (meant.current === path) adopted(started);
+        } catch (reason) {
+          if (meant.current !== path) return;
+          meant.current = null;
+          setError(`${t.couldNotAdopt}: ${String(reason)}`);
+        }
+      });
     },
     [adopted, whileChoosing],
   );
@@ -286,7 +297,7 @@ export default function App() {
     const path = pki.path;
     const until = pki.nextChange === null ? Infinity : Date.parse(pki.nextChange) - Date.now();
     const timer = window.setTimeout(
-      () => void lookAgain(path),
+      () => void lookAgain(path, true),
       Math.max(1000, Math.min(until + 1000, 60 * 60 * 1000)),
     );
     return () => window.clearTimeout(timer);
@@ -485,17 +496,19 @@ export default function App() {
   // comes up that nobody waits for.
   const waiting = useRef<AgentRequest[]>([]);
   const resting = signing && progress === "done" && !justDone;
-  const elsewhere =
+  // Picking rows holds back what agents ask for, which could change the
+  // workspace under the rows; not the update dialog the person asks for.
+  const inDialog =
     (signing && !resting) ||
     creating ||
     adding ||
     confirming ||
-    picking ||
     choosing ||
     keyOpen ||
     movingOpen ||
     repackOpen ||
     trusting;
+  const elsewhere = inDialog || picking;
   // A newer version of the app: the line that says there is one, and the
   // dialog that installs it. That dialog is something the person is in
   // the middle of like any other, and waits its turn like any other.
@@ -509,13 +522,14 @@ export default function App() {
   // The functions below are kept in refs: the listener is set up once and
   // has to meet the window as it is now, also after it has waited for
   // something. `seen` is the window as of the last time it was drawn.
-  const seen = useRef({ occupied, resting });
-  seen.current = { occupied, resting };
+  const busy = inDialog || updates.open;
+  const seen = useRef({ occupied, busy, resting });
+  seen.current = { occupied, busy, resting };
   // A dialog that is being brought up has the window from that moment,
   // before the window is drawn anew and says so: two that are brought up
   // in the same moment would otherwise both come up.
   const claim = () => {
-    seen.current = { ...seen.current, occupied: true };
+    seen.current = { ...seen.current, occupied: true, busy: true };
   };
   // Whether a request is being worked out this very moment.
   const working = useRef(false);
@@ -723,13 +737,7 @@ export default function App() {
     try {
       while (!seen.current.occupied) {
         const request = waiting.current.shift();
-        // With no request waiting, the update dialog asked for from the
-        // menu has its turn, if it waits for one: from here alone, so that
-        // the two never come up together.
-        if (!request) {
-          if (updates.takeTurn()) claim();
-          break;
-        }
+        if (!request) break;
         preparing.current = { id: request.id, gone: false };
         try {
           if (await putBefore.current(request)) break;
@@ -737,14 +745,18 @@ export default function App() {
           preparing.current = null;
         }
       }
+      // With no request waiting, the update dialog asked for from the
+      // menu has its turn, if it waits for one: from here alone, so that
+      // the two never come up together.
+      if (waiting.current.length === 0 && !seen.current.busy && updates.takeTurn()) claim();
     } finally {
       working.current = false;
     }
   };
   // Whenever the person is done with something, the next one's turn comes.
   useEffect(() => {
-    if (!occupied) void showNext.current();
-  }, [occupied]);
+    if (!occupied || !busy) void showNext.current();
+  }, [occupied, busy]);
 
   // The program behind a request has gone. A request that still waited is
   // forgotten; a dialog it had opened is closed, unless the YubiKey is
@@ -802,9 +814,32 @@ export default function App() {
     />
   );
   // Every screen is drawn with the question after it, in the same place.
+  // The dialogs that need no workspace are drawn here, once, whatever the
+  // screen: a workspace that opens or closes under one of them does not
+  // draw it anew, which would lose what was typed, or run what it was
+  // running a second time.
   const withQuestion = (screen: React.ReactNode) => (
     <>
       {screen}
+      {updates.dialog}
+      {/* A YubiKey's PIN and its reset need no workspace: a key is
+          often reset precisely in order to start one. */}
+      <KeyDialog
+        open={keyOpen}
+        onOpenChange={setKeyOpen}
+        device={keyAsked?.device ?? null}
+        task={keyAsked?.task ?? "change"}
+        workspaceRole={
+          !pki
+            ? null
+            : keyAsked?.device.serial === pki.root.yubikey
+              ? "root"
+              : keyAsked?.device.serial === pki.issuing?.yubikey
+                ? "issuing"
+                : null
+        }
+        onDone={() => void refreshDevices()}
+      />
       {question}
     </>
   );
@@ -839,17 +874,6 @@ export default function App() {
             setKeyOpen(true);
           }}
           notice={updates.notice}
-        />
-        {updates.dialog}
-        {/* A YubiKey's PIN and its reset need no workspace: a key is
-            often reset precisely in order to start one. */}
-        <KeyDialog
-          open={keyOpen}
-          onOpenChange={setKeyOpen}
-          device={keyAsked?.device ?? null}
-          task={keyAsked?.task ?? "change"}
-          workspaceRole={null}
-          onDone={() => void refreshDevices()}
         />
       </>,
     );
@@ -1137,21 +1161,6 @@ export default function App() {
           stopPicking();
         }}
       />
-      <KeyDialog
-        open={keyOpen}
-        onOpenChange={setKeyOpen}
-        device={keyAsked?.device ?? null}
-        task={keyAsked?.task ?? "change"}
-        workspaceRole={
-          keyAsked?.device.serial === pki.root.yubikey
-            ? "root"
-            : keyAsked?.device.serial === pki.issuing?.yubikey
-              ? "issuing"
-              : null
-        }
-        onDone={() => void refreshDevices()}
-      />
-      {updates.dialog}
     </div>,
   );
 }

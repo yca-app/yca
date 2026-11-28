@@ -26,6 +26,7 @@ import {
   type Devices,
   type Failure,
   type Pki,
+  type Protected,
 } from "@/lib/api";
 import { commonName, formatDate, slotHolds, t } from "@/lib/text";
 import { cn } from "@/lib/utils";
@@ -57,6 +58,13 @@ type Step = "count" | "keys" | "root" | "issuing";
  */
 export function SetupWizard({ devices, workspace, askedBy, onCancel, onCreated }: Props) {
   const [step, setStep] = useState<Step>(workspace ? "keys" : "count");
+  // YubiKeys that got a PIN of their own here and kept the PUK they had:
+  // the last page says so, as the PUK typed for them is not theirs.
+  const [pukKept, setPukKept] = useState<number[]>([]);
+  const noteProtected = (changed: Protected) => {
+    if (changed.pukChanged) return;
+    setPukKept((kept) => (kept.includes(changed.serial) ? kept : [...kept, changed.serial]));
+  };
   // One YubiKey holds the whole authority: a root CA and nothing else.
   const [alone, setAlone] = useState(false);
   const [rootName, setRootName] = useState(workspace ? commonName(workspace.root.subject) : "");
@@ -156,6 +164,7 @@ export function SetupWizard({ devices, workspace, askedBy, onCancel, onCreated }
 
         {made && (
           <Finished
+            pukKept={pukKept}
             pki={made}
             kind={replaced ? "replaced" : workspace ? "added" : "created"}
             replacedName={replacedName}
@@ -300,6 +309,7 @@ export function SetupWizard({ devices, workspace, askedBy, onCancel, onCreated }
 
         {at === "root" && rootOfStep && (
           <KeyStep
+            onProtected={noteProtected}
             key="root"
             role="root"
             name={rootName.trim()}
@@ -326,6 +336,7 @@ export function SetupWizard({ devices, workspace, askedBy, onCancel, onCreated }
 
         {at === "issuing" && workspace && issuingOfStep && rootSerial !== null && (
           <KeyStep
+            onProtected={noteProtected}
             key="added"
             role="issuing"
             name={issuingName.trim()}
@@ -357,6 +368,7 @@ export function SetupWizard({ devices, workspace, askedBy, onCancel, onCreated }
 
         {at === "issuing" && !workspace && issuingOfStep && rootSerial !== null && (
           <KeyStep
+            onProtected={noteProtected}
             key="issuing"
             role="issuing"
             name={issuingName.trim()}
@@ -413,12 +425,16 @@ function useSeen(keys: Device[]): Map<number, Device> {
  * and leave its user to work out from the sidebar that it had worked.
  */
 function Finished({
+  pukKept,
   pki,
   kind,
   replacedName,
   revokedOld,
   onDone,
 }: {
+  /** YubiKeys that got a PIN of their own here and kept the PUK they had,
+   *  so that the PUK typed for them is not theirs. */
+  pukKept: number[];
   pki: Pki;
   /** A new authority, an issuing CA for one that had none, or one in
    *  place of the issuing CA it had. */
@@ -446,6 +462,15 @@ function Finished({
         <Check className="mt-0.5 size-4 shrink-0" />
         {t.finished[kind]}
       </p>
+      {pukKept.map((serial) => (
+        <p
+          key={serial}
+          className="flex items-start gap-2.5 rounded-lg bg-amber-500/10 px-3 py-2.5 text-amber-700 dark:text-amber-400"
+        >
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          {t.pukKeptOn(serial)}
+        </p>
+      ))}
       <ul className="divide-y rounded-xl border">
         <MadeCa role="root" ca={pki.root} />
         {pki.issuing && <MadeCa role="issuing" ca={pki.issuing} />}
@@ -715,7 +740,6 @@ function halfProtected(device: Device): boolean {
   return !device.factoryPin && device.factoryCredentials;
 }
 
-/** What the CA slot of a YubiKey holds that a new CA would destroy. */
 /** Failures that are about a YubiKey, and so say nothing against the
  *  folder that was chosen for the workspace. */
 const aboutKey: Failure["kind"][] = [
@@ -743,6 +767,7 @@ function KeyStep({
   before,
   next,
   signer,
+  onProtected,
   onCancel,
   onBack,
   place,
@@ -768,6 +793,9 @@ function KeyStep({
   /** Said under that, about what to do now; told whether this YubiKey is
    *  fresh from the box and so gets a PIN of its own. */
   next?: (fresh: boolean) => string;
+  /** Told when a YubiKey fresh from the box has got the PIN and PUK typed
+   *  here, and whether the PUK was set or one it had was kept. */
+  onProtected?: (changed: Protected) => void;
   /** The root CA that signs, where its PIN has to be asked for here
    *  because it was not given a moment ago. */
   signer?: { serial: number; name: string; connected: boolean };
@@ -841,7 +869,10 @@ function KeyStep({
     setTouching(false);
     let stopListening = () => {};
     try {
-      stopListening = await api.whenProtected(device.serial, setProtectedHere);
+      stopListening = await api.whenProtected(device.serial, (changed) => {
+        setProtectedHere(changed);
+        onProtected?.(changed);
+      });
       await run(
         {
           serial: device.serial,

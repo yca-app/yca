@@ -131,6 +131,10 @@ export const t = {
   // In place of those fields once a first attempt has set them: they are
   // on the YubiKey by then, and trying again goes on with them.
   credentialsSet: "This YubiKey has the PIN and PUK you chose.",
+  // On the wizard's last page, for a YubiKey that got a PIN of its own and
+  // kept the PUK it had.
+  pukKeptOn: (serial: number) =>
+    `YubiKey ${serial} kept the PUK it had: it had been changed before, so the PUK you typed for it was not used.`,
   credentialsSetKeptPuk:
     "This YubiKey has the PIN you chose. Its PUK had been changed before, so it was left as it was, and the PUK you typed was not used.",
   // Followed by the tag with the key's serial number.
@@ -440,6 +444,9 @@ export const t = {
         slots.length === 1
           ? `The key without a certificate in slot ${slots[0]} goes too.`
           : `The keys without certificates in slots ${slots.join(", ")} go too.`,
+      // The YubiKey was busy, or too old to say which slots hold a key.
+      notAsked:
+        "The YubiKey could not be asked about all of its slots; whatever else is in them goes too.",
     },
   },
   keyMismatch: "The key on this YubiKey does not match its certificate",
@@ -529,10 +536,10 @@ export const t = {
   renewTitle: "Renew certificate",
   renewAbout:
     "This issues a new certificate for the same key and the same names. The device keeps its private key.",
-  // After why a name of the certificate cannot be signed again; `change`
-  // is the item in its menu that gives it other names.
-  renewKeepsNames: (change: string) =>
-    `A renewal keeps the names; give the certificate others with ${change} in its menu.`,
+  // Why a name of the certificate cannot be signed again goes in the
+  // middle; `change` is the item in its menu that gives it other names.
+  renewKeepsNames: (why: string, change: string) =>
+    `A renewal keeps the names, and one of them cannot be signed again: ${why}. To give the certificate other names, choose “${change}” in its menu.`,
   changeNamesTitle: {
     server: "Change host name or IP address",
     client: "Change name or e-mail address",
@@ -826,7 +833,6 @@ export function relativeDays(iso: string, horizonDays = 60): string | null {
   return days > 0 ? t.inDays(days) : t.daysAgo(-days);
 }
 
-/** The common name out of a subject such as `C=CZ, CN=Home Root CA`. */
 /** The sentence for what is in the CA slot of a YubiKey that holds
  *  something there. */
 export function slotHolds(device: Device): string {
@@ -834,6 +840,7 @@ export function slotHolds(device: Device): string {
   return device.keyWithoutCertificate ? t.keyHoldsLoneKey : t.keyHoldsSomething;
 }
 
+/** The common name out of a subject such as `C=CZ, CN=Home Root CA`. */
 export function commonName(subject: string): string {
   const match = subject.match(/(?:^|,\s*)CN=([^,]+)/);
   return match ? match[1].trim() : subject;

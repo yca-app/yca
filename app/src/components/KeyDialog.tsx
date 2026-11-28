@@ -73,23 +73,28 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
   // For a reset: what it destroys beyond what `device` says, asked of the
   // YubiKey as the dialog comes up, or `null` if it could not be asked.
   // Until the answer is in, the dialog is not shown: it comes up whole and
-  // does not change while it is read. Before the first paint, so that
-  // nothing of the last reset shows meanwhile; kept after, so that the
-  // words do not change while the dialog fades out.
+  // does not change while it is read. Not for long: after three seconds it
+  // comes up with what it knows, and an answer that comes later changes
+  // nothing. Before the first paint, so that nothing of the last reset
+  // shows meanwhile; kept after, so that the words do not change while the
+  // dialog fades out.
   const [unlisted, setUnlisted] = useState<ResetInventory | null | undefined>(undefined);
   useLayoutEffect(() => {
     if (!open || task !== "reset" || !device) return;
     let current = true;
     setUnlisted(undefined);
-    api.resetInventory(device.serial).then(
-      (found) => current && setUnlisted(found),
-      () => current && setUnlisted(null),
-    );
+    const settle = (found: ResetInventory | null) =>
+      current && setUnlisted((now) => (now === undefined ? found : now));
+    api.resetInventory(device.serial).then(settle, () => settle(null));
+    const deadline = window.setTimeout(() => settle(null), 3000);
     return () => {
       current = false;
+      window.clearTimeout(deadline);
     };
   }, [open, task]);
-  const looking = open && task === "reset" && unlisted === undefined;
+  // Not tied to `open`: a dialog put away while it was still unseen stays
+  // unseen as it fades.
+  const looking = task === "reset" && unlisted === undefined;
 
   useEffect(() => {
     if (!open) return;
@@ -190,6 +195,8 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
     (a, b) => slotOrder(a) - slotOrder(b),
   );
   const keys = unlisted?.keys ?? [];
+  // What the YubiKey could not be asked about goes all the same.
+  const notAsked = unlisted === null || unlisted?.keysTold === false;
   const lost = [
     device?.slotInUse &&
       [
@@ -201,6 +208,7 @@ export function KeyDialog({ open, onOpenChange, device, task, workspaceRole, onD
         .join(" "),
     certificates.length > 0 && t.key.reset.otherSlots(certificates),
     keys.length > 0 && t.key.reset.otherKeys(keys),
+    notAsked && t.key.reset.notAsked,
   ].filter((sentence): sentence is string => Boolean(sentence));
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>

@@ -189,8 +189,19 @@ export function SigningDialog({
   const round = useRef(0);
   const goTo = (next: Step) => {
     round.current += 1;
+    // A request file that was still being read is dropped with its step.
+    setReading(false);
     setStep(next);
   };
+  // Whether the dialog is still drawn. One that went with its workspace
+  // while the YubiKey was signing still tells its program how that ended.
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
   const [chosenProfile, setProfile] = useState<Profile>("tls-server");
   const [names, setNames] = useState("");
   const [files, setFiles] = useState<Files>("fullchain");
@@ -530,8 +541,13 @@ export function SigningDialog({
       onProgress?.("done");
       onSigned();
     } catch (reason) {
-      onProgress?.("filling");
       const failure = reason as Failure;
+      // Nobody is there to try again: the program hears that it failed.
+      if (!alive.current) {
+        tell({ state: "failed", message: explain(failure) });
+        return;
+      }
+      onProgress?.("filling");
       setError(explain(failure));
       // A wrong PIN has to be typed again; a missed touch does not.
       if (failure.kind !== "not-touched") setPin("");
@@ -668,9 +684,10 @@ export function SigningDialog({
                   if (round.current !== at) return;
                   setError(
                     task.kind === "renew"
-                      ? `${String(reason).replace(/\.$/, "")}. ${t.renewKeepsNames(
-                          t.changeNames[isServer(profile) ? "server" : "client"],
-                        )}`
+                      ? t.renewKeepsNames(
+                          String(reason).replace(/\.$/, ""),
+                          t.changeNames[isServer(profile) ? "server" : "client"].replace(/…$/, ""),
+                        )
                       : String(reason),
                   );
                   return;

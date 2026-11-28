@@ -29,11 +29,11 @@ Once, on GitHub, by an owner of the repository:
    gh secret set APPLE_API_KEY_P8 --env release < AuthKey_….p8
    ```
 
-4. **The key that updates are signed with,** as two secrets. An installed app updates itself only to what is signed with this key, whose public half is built into every release. It is made once, with a password of its own:
+4. **The key that updates are signed with,** as two secrets. An installed app updates itself only to what is signed with this key, whose public half is built into every release. It is made once, with a password of its own, in a folder outside the repository, so that it cannot be committed by mistake:
 
    ```sh
-   npm --prefix app run tauri signer generate -- -w updater.key
-   gh secret set TAURI_SIGNING_PRIVATE_KEY --env release < updater.key
+   npm --prefix app run tauri signer generate -- -w ~/.config/yca/updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY --env release < ~/.config/yca/updater.key
    gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release
    ```
 

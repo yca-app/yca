@@ -158,8 +158,8 @@ pub enum Ask {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeyKind {
-    #[default]
     Rsa,
+    #[default]
     Ecdsa,
 }
 
@@ -286,7 +286,7 @@ mod tests {
                 names: vec!["nas.home.example".to_owned()],
                 files: ExportForm::Pkcs12,
                 days: None,
-                key: KeyKind::Rsa,
+                key: KeyKind::Ecdsa,
                 p12_compatible: true,
                 sign_with_root: false,
                 group: Some("Office".to_owned()),

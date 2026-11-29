@@ -2,6 +2,12 @@
 
 What changed in each release, written for the people who use the app. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.0.4 (not yet released)
+
+### Changed
+
+- **A new certificate gets an ECDSA P-256 key unless you choose RSA.** Until now its key was RSA 2048 unless you chose otherwise. An ECDSA P-256 key is stronger and smaller, and servers, NAS boxes and current routers and VPN gateways take it. Some older devices, such as switches, printers and the network cards of UPS units, can use only an RSA key: for them, choose RSA 2048 under Options. `yca issue` and `yca demo` make an ECDSA P-256 key unless `--algorithm rsa` is given, and so does a request from an agent that names no key. A certificate that is renewed keeps the key it has.
+
 ## 1.0.3 (2026-11-29)
 
 ### Changed

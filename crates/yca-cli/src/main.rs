@@ -150,7 +150,7 @@ enum Command {
         export: ExportArgs,
 
         /// Key type of the new certificate.
-        #[arg(long, value_enum, default_value_t = Algorithm::Rsa)]
+        #[arg(long, value_enum, default_value_t = Algorithm::Ecdsa)]
         algorithm: Algorithm,
     },
 
@@ -539,7 +539,7 @@ enum Command {
         export: ExportArgs,
 
         /// Key type for the CAs and the server certificate.
-        #[arg(long, value_enum, default_value_t = Algorithm::Rsa)]
+        #[arg(long, value_enum, default_value_t = Algorithm::Ecdsa)]
         algorithm: Algorithm,
     },
 }

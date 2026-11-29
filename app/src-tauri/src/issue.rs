@@ -56,10 +56,10 @@ pub struct IssueRequest {
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 enum KeyKind {
-    /// RSA 2048: what every device can use.
-    #[default]
+    /// RSA 2048: for an older device that can use no other key.
     Rsa,
-    /// ECC P-256.
+    /// ECC P-256: stronger and smaller, and what current devices take.
+    #[default]
     Ecdsa,
 }
 
@@ -439,12 +439,12 @@ mod tests {
     fn options_the_window_leaves_alone_are_the_usual_ones() {
         let usual = asked(json!({}));
         assert_eq!(usual.days, None);
-        assert!(usual.key == KeyKind::Rsa);
+        assert!(usual.key == KeyKind::Ecdsa);
         assert!(!usual.p12_compatible);
 
-        let chosen = asked(json!({ "days": 365, "key": "ecdsa", "p12Compatible": true }));
+        let chosen = asked(json!({ "days": 365, "key": "rsa", "p12Compatible": true }));
         assert_eq!(chosen.days, Some(365));
-        assert!(chosen.key == KeyKind::Ecdsa);
+        assert!(chosen.key == KeyKind::Rsa);
         assert!(chosen.p12_compatible);
     }
 

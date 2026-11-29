@@ -879,7 +879,7 @@ fn tools() -> Value {
                 "names": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Host names or IP addresses for a server or gateway; one name or e-mail address for a client. The first is the main name." },
                 "files": files_with_key,
                 "days": days,
-                "key": { "type": "string", "enum": ["rsa", "ecdsa"], "description": "RSA 2048 works with every device and is the default; ECDSA P-256 is smaller, but some older devices cannot use it." },
+                "key": { "type": "string", "enum": ["rsa", "ecdsa"], "description": "ECDSA P-256 is the default: stronger and smaller than RSA 2048. Some older devices, such as switches and printers, can use only RSA 2048." },
                 "p12_compatible": { "type": "boolean", "description": "For files p12: encrypt the .p12 the way older systems need it." },
                 "sign_with_root": with_root,
                 "group": group,

@@ -214,7 +214,7 @@ export function SigningDialog({
   // The choices most people leave as they are, and whether they show.
   const [showOptions, setShowOptions] = useState(false);
   const [days, setDays] = useState<number | null>(null);
-  const [keyKind, setKeyKind] = useState<KeyKind>("rsa");
+  const [keyKind, setKeyKind] = useState<KeyKind>("ecdsa");
   const [p12Compatible, setP12Compatible] = useState(false);
   // The group a new certificate is sorted into; none unless one is named.
   const [group, setGroup] = useState<string | null>(null);
@@ -243,7 +243,7 @@ export function SigningDialog({
     setRevokeOld(true);
     setShowOptions(false);
     setDays(null);
-    setKeyKind("rsa");
+    setKeyKind("ecdsa");
     setP12Compatible(false);
     setGroup(task.kind === "new" ? (task.group ?? null) : null);
     setRequestPath(null);

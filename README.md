@@ -154,6 +154,7 @@ An agent that can run commands on your Mac can run `yca` itself, as it can run a
 ## What to keep in mind
 
 - **Revocation only works where a device checks it.** A VPN gateway refuses a revoked client certificate once you have given it the new revocation list. Browsers mostly do not check the lists of a private CA.
+- **Some devices want the intermediate CA uploaded separately.** They use only their own certificate from `fullchain.crt` or `certificate.p12` and do not send the intermediate CA with it. Browsers may then show a warning even where your root CA is trusted. Upload the intermediate CA to such a device as a CA certificate, and do it again if you replace the issuing CA. The file is `issuing.pem` in the workspace folder, or `intermediate-ca.crt` if you chose the form with three files.
 - **The libraries have not been audited,** in particular the one that talks to the YubiKey, which is used in a pre-release version because of firmware 5.7 and later.
 - **The workspace holds private keys of the certificates you issue.** Whoever reads it can pose as those devices until you revoke them. They cannot issue anything: the keys of the CA are only on the YubiKeys.
 - **An agent can ask, but not sign.** A program that reaches `yca mcp` or the app's socket can make the window show a signing dialog. Nothing is signed unless you type the PIN and touch the key, so read what the dialog says before you do.

@@ -350,6 +350,7 @@
     <div class="text">
       <ul>
         <li><strong>Revocation only works where a device checks it.</strong> A VPN gateway refuses a revoked client certificate once you have given it the new revocation list. Browsers mostly do not check the lists of a private CA.</li>
+        <li><strong>Some devices want the intermediate CA uploaded separately.</strong> They use only their own certificate from <code>fullchain.crt</code> or <code>certificate.p12</code> and do not send the intermediate CA with it. Browsers may then show a warning even where your root CA is trusted. Upload the intermediate CA to such a device as a CA certificate, and do it again if you replace the issuing CA. The file is <code>issuing.pem</code> in the workspace folder, or <code>intermediate-ca.crt</code> if you chose the form with three files.</li>
         <li><strong>The libraries have not been audited,</strong> in particular the one that talks to the YubiKey, which is used in a pre-release version because of firmware 5.7 and later.</li>
         <li><strong>The workspace holds private keys of the certificates you issue.</strong> Whoever reads it can pose as those devices until you revoke them. They cannot issue anything: the keys of the CA are only on the YubiKeys.</li>
         <li><strong>An agent can ask, but not sign.</strong> A program that reaches <code>yca mcp</code> or the app's socket can make the window show a signing dialog. Nothing is signed unless you type the PIN and touch the key, so read what the dialog says before you do.</li>

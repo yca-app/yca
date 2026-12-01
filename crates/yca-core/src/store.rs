@@ -768,6 +768,7 @@ impl Store {
         // A replaced issuing CA stays on file: the certificates it issued
         // remain valid and still need it in their chain.
         let mut replaced = None;
+        let mut before = None;
         // The same CA again, with the same certificate, as when it is
         // found on another YubiKey, or with a new one for its key, goes on
         // counting its revocation lists where it was.
@@ -788,6 +789,7 @@ impl Store {
             } else {
                 replaced = Some(self.retire(&previous, &previous_der)?);
             }
+            before = Some(previous_der);
         }
         self.meta.issuing = Some(CaEntry {
             crl_number: lists_so_far,
@@ -810,7 +812,7 @@ impl Store {
         }
         // A copy, which is made again when the app opens the workspace:
         // the CA is in place, and failing now would say that it is not.
-        let _ = self.issuing_for_devices();
+        let _ = self.keep_issuing_for_devices(before.as_deref());
         Ok(replaced)
     }
 
@@ -970,32 +972,40 @@ impl Store {
     /// anything lost that somebody put there. It stays, under a name that
     /// says it is not from here.
     pub fn issuing_for_devices(&self) -> Result<Option<PathBuf>, Error> {
+        self.keep_issuing_for_devices(None)
+    }
+
+    /// The same, once the issuing CA was set. `before` is the certificate
+    /// the issuing CA had until then. Where the new one is for the same
+    /// key, nothing was replaced, and the one before is not in `retired/`.
+    fn keep_issuing_for_devices(&self, before: Option<&[u8]>) -> Result<Option<PathBuf>, Error> {
         if self.meta.issuing.is_none() {
             return Ok(None);
         }
         let der = self.ca_certificate_der(CaRole::Issuing)?;
-        let file = self.issuing_file_for_devices(&der)?;
-        for before in &self.meta.retired {
-            let Ok(old) = read_pem(&self.retired_file(before)) else {
-                continue;
-            };
-            // Only the very file that was written for that CA: another
-            // one under its name is somebody's own.
-            let path = self.dir.join(self.issuing_file_for_devices(&old)?);
-            if old != der && read_own_file(&path).as_deref() == Some(encode_pem(&old).as_bytes()) {
+        let retired = self.meta.retired.iter();
+        let earlier = retired
+            .filter_map(|ca| read_pem(&self.retired_file(ca)).ok())
+            .chain(before.map(<[u8]>::to_vec))
+            .filter(|earlier| *earlier != der);
+        for earlier in earlier {
+            // Only the very file that was written for that certificate:
+            // another one under its name is somebody's own.
+            let path = self.dir.join(self.issuing_file_for_devices(&earlier)?);
+            if read_own_file(&path).as_deref() == Some(encode_pem(&earlier).as_bytes()) {
                 fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
             }
         }
+        let file = self.issuing_file_for_devices(&der)?;
         let path = self.dir.join(&file);
-        if !is_free(&path) {
-            match copy_written_for(&path, &parse(&der)?) {
-                Some(there) if there == der => return Ok(Some(path)),
-                // Of an earlier certificate of this CA.
-                Some(_) => {}
-                None => set_aside(&path)?,
-            }
+        let text = encode_pem(&der);
+        if read_own_file(&path).as_deref() == Some(text.as_bytes()) {
+            return Ok(Some(path));
         }
-        self.write(&file, &encode_pem(&der))?;
+        if !is_free(&path) {
+            set_aside(&path)?;
+        }
+        self.write(&file, &text)?;
         Ok(Some(path))
     }
 
@@ -2553,17 +2563,6 @@ fn set_aside(path: &Path) -> Result<(), Error> {
             ))
         })?;
     fs::rename(path, aside).map_err(|e| io_error(path, e))
-}
-
-/// The certificate in a file, if the file is one that
-/// [`Store::issuing_for_devices`] wrote for this CA: one certificate for
-/// the key of the CA, byte for byte as it is written there. A file with
-/// anything else in it is somebody's own.
-fn copy_written_for(file: &Path, ca: &X509Certificate<'_>) -> Option<Vec<u8>> {
-    let there = read_own_file(file)?;
-    let der = pem::parse(&there).ok()?.into_contents();
-    let same_key = parse(&der).ok()?.public_key().raw == ca.public_key().raw;
-    (same_key && encode_pem(&der).as_bytes() == there).then_some(der)
 }
 
 /// The name of a CA as the name of a file, without an ending.

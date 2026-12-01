@@ -1450,6 +1450,42 @@ fn a_new_issuing_ca_of_the_same_name_is_not_hidden_by_a_file_of_the_owners() {
 }
 
 #[test]
+fn a_certificate_somebody_renewed_is_kept_until_it_is_taken_over() {
+    // Renewed with another tool, and put there to be taken over next. It
+    // is for the key of this CA, and looks just as yca would write it.
+    let pki = pki();
+    let same_key = KeyPair::try_from(pki.issuing.key().serialize_der()).unwrap();
+    let renewed = pki
+        .root
+        .create_issuing("Test Issuing CA", same_key, now())
+        .unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut other = Store::create(
+        elsewhere.path().join("pki"),
+        pki.root.certificate_der(),
+        ROOT_KEY,
+    )
+    .unwrap();
+    other
+        .set_issuing(renewed.certificate_der(), ISSUING_KEY)
+        .unwrap();
+    let theirs = fs::read_to_string(other.dir().join("issuing.pem")).unwrap();
+
+    let dir = pki.store.dir();
+    let file = dir.join("Test Issuing CA.crt");
+    fs::write(&file, &theirs).unwrap();
+    Store::open(dir).unwrap().issuing_for_devices().unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("Test Issuing CA (not from yca).crt")).unwrap(),
+        theirs
+    );
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        fs::read(dir.join("issuing.pem")).unwrap()
+    );
+}
+
+#[test]
 fn a_link_is_not_taken_for_the_file_of_a_replaced_issuing_ca() {
     // It leads to that very certificate, and is somebody's own.
     let mut pki = pki();
@@ -1532,6 +1568,13 @@ fn a_renewed_certificate_of_the_issuing_ca_takes_over_the_file_to_upload() {
         pem::parse(text).unwrap().contents(),
         renewed.certificate_der()
     );
+    // The one before was written here, and is not kept as something else.
+    let others = fs::read_dir(pki.store.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("not from yca"))
+        .count();
+    assert_eq!(others, 0);
 }
 
 #[test]

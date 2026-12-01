@@ -568,6 +568,12 @@ export const api = {
   rootForDevices: (path: string): Promise<string> =>
     inApp ? invoke("root_for_devices", { path }) : Promise.resolve(`${path}/Home Root CA.crt`),
   /**
+   * Sees to it that the workspace has its issuing CA certificate as a file
+   * to upload to devices.
+   */
+  issuingForDevices: (path: string): Promise<void> =>
+    inApp ? invoke("issuing_for_devices", { path }) : Promise.resolve(),
+  /**
    * Issues a certificate. `onTouch` is called once the YubiKey has taken
    * the PIN and waits to be touched. Rejects with a {@link Failure}.
    */

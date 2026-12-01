@@ -106,6 +106,15 @@ fn root_for_devices(path: String) -> Result<String, String> {
     Ok(file.to_string_lossy().into_owned())
 }
 
+/// Sees to it that the workspace has its issuing CA certificate as a file
+/// to upload to devices. One from before that file was kept has none.
+#[tauri::command(async)]
+fn issuing_for_devices(path: String) -> Result<(), String> {
+    let store = Store::open(&path).map_err(|e| e.to_string())?;
+    store.issuing_for_devices().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// A workspace as the window shows it, or why it cannot be shown.
 pub(crate) fn pki_view(store: &Store) -> Result<PkiView, String> {
     view::workspace(store).map_err(|e| e.to_string())
@@ -135,6 +144,7 @@ pub fn run() {
             agent::agent_ready,
             agent::answer_agent,
             root_for_devices,
+            issuing_for_devices,
             adopt::adopt_pki,
             adopt::adoption_keys,
             adopt::adopt_issuing,
@@ -493,6 +503,14 @@ mod tests {
             root_for_devices(path.to_string_lossy().into_owned()).unwrap(),
             path.join("Test Root CA.crt").to_string_lossy()
         );
+        // A workspace from before has no file of the issuing CA to upload.
+        // Looking at it writes nothing; it is there once asked for.
+        let to_upload = path.join("Test Issuing CA.crt");
+        std::fs::remove_file(&to_upload).unwrap();
+        open_pki(path.to_string_lossy().into_owned()).unwrap();
+        assert!(!to_upload.exists());
+        issuing_for_devices(path.to_string_lossy().into_owned()).unwrap();
+        assert!(to_upload.is_file());
         assert_eq!(view.root.yubikey, 1001);
         assert_eq!(view.issuing.as_ref().unwrap().yubikey, 1002);
 

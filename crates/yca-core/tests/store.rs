@@ -389,8 +389,9 @@ fn the_folder_is_plain_files_other_tools_can_read() {
     assert!(readme.contains("What about private keys"));
     for entry in fs::read_dir(dir).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-        // The root CA for devices carries the CA's own name.
-        let named_after_ca = name == "Test Root CA.crt" && readme.contains("The .crt file");
+        // What devices are given of the CAs carries their own names.
+        let named_after_ca = ["Test Root CA.crt", "Test Issuing CA.crt"].contains(&&*name)
+            && readme.contains("The .crt files");
         assert!(
             name == "README.txt" || named_after_ca || readme.contains(&name),
             "README.txt does not mention {name}"
@@ -1229,6 +1230,188 @@ fn the_root_ca_is_there_as_a_file_devices_install() {
             .all(|c| c == ' ' || c.is_ascii_digit() || c.is_ascii_uppercase())
     );
     assert_ne!(prints, pki.store.ca_fingerprints(CaRole::Issuing).unwrap());
+}
+
+#[test]
+fn the_issuing_ca_is_there_as_a_file_to_upload() {
+    // For a device that wants the intermediate CA apart from its own
+    // certificate: text, as intermediate-ca.crt is, named after the CA.
+    let pki = pki();
+    let dir = pki.store.dir();
+    let text = fs::read_to_string(dir.join("Test Issuing CA.crt")).unwrap();
+    assert_eq!(
+        pem::parse(&text).unwrap().contents(),
+        pki.issuing.certificate_der()
+    );
+
+    // It comes on top of what was there before.
+    assert_eq!(fs::read_to_string(dir.join("issuing.pem")).unwrap(), text);
+    assert!(dir.join("root.pem").is_file());
+    assert_eq!(
+        fs::read(dir.join("Test Root CA.crt")).unwrap(),
+        pki.root.certificate_der()
+    );
+}
+
+#[test]
+fn a_replaced_issuing_ca_is_no_longer_there_to_upload() {
+    let mut pki = pki();
+    let replacement = pki
+        .root
+        .create_issuing("Second Issuing CA", key(), now())
+        .unwrap();
+    pki.store
+        .set_issuing(replacement.certificate_der(), 2002)
+        .unwrap();
+
+    let dir = pki.store.dir();
+    assert!(!dir.join("Test Issuing CA.crt").exists());
+    let text = fs::read_to_string(dir.join("Second Issuing CA.crt")).unwrap();
+    assert_eq!(
+        pem::parse(text).unwrap().contents(),
+        replacement.certificate_der()
+    );
+}
+
+#[test]
+fn a_new_issuing_ca_of_the_same_name_takes_over_the_file_to_upload() {
+    let mut pki = pki();
+    let replacement = pki
+        .root
+        .create_issuing("Test Issuing CA", key(), now())
+        .unwrap();
+    pki.store
+        .set_issuing(replacement.certificate_der(), 2002)
+        .unwrap();
+    let text = fs::read_to_string(pki.store.dir().join("Test Issuing CA.crt")).unwrap();
+    assert_eq!(
+        pem::parse(text).unwrap().contents(),
+        replacement.certificate_der()
+    );
+}
+
+#[test]
+fn a_file_of_the_owners_is_not_taken_for_a_replaced_issuing_ca() {
+    // Only the very file that yca wrote goes with the CA it is of.
+    let mut pki = pki();
+    let file = pki.store.dir().join("Test Issuing CA.crt");
+    fs::write(&file, "my own notes").unwrap();
+    let replacement = pki
+        .root
+        .create_issuing("Second Issuing CA", key(), now())
+        .unwrap();
+    pki.store
+        .set_issuing(replacement.certificate_der(), 2002)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "my own notes");
+    assert!(pki.store.dir().join("Second Issuing CA.crt").is_file());
+}
+
+#[test]
+fn the_file_to_upload_never_takes_the_place_of_the_roots() {
+    // Two names that differ, and make the same file name: a device would
+    // be given the issuing CA to trust in place of the root. On a Mac's
+    // disk, upper and lower case make no difference either.
+    for (root_name, issuing_name) in [("Acme/CA", "Acme:CA"), ("Acme/CA", "acme:ca")] {
+        let at = now();
+        let root = Authority::create_root(root_name, key(), at).unwrap();
+        let issuing = root.create_issuing(issuing_name, key(), at).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            Store::create(dir.path().join("pki"), root.certificate_der(), ROOT_KEY).unwrap();
+        store
+            .set_issuing(issuing.certificate_der(), ISSUING_KEY)
+            .unwrap();
+
+        assert_eq!(
+            fs::read(store.root_for_devices().unwrap()).unwrap(),
+            root.certificate_der(),
+            "{root_name}"
+        );
+        let to_upload: Vec<_> = fs::read_dir(store.dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ending| ending == "crt"))
+            .filter_map(|path| pem::parse(fs::read(path).unwrap()).ok())
+            .collect();
+        assert_eq!(to_upload.len(), 1, "{issuing_name}");
+        assert_eq!(to_upload[0].contents(), issuing.certificate_der());
+    }
+}
+
+#[test]
+fn a_workspace_from_before_gets_the_file_to_upload_when_asked() {
+    let pki = pki();
+    let dir = pki.store.dir();
+    let file = dir.join("Test Issuing CA.crt");
+    let text = fs::read_to_string(&file).unwrap();
+
+    // Opening a workspace only reads it.
+    fs::remove_file(&file).unwrap();
+    let reopened = Store::open(dir).unwrap();
+    assert!(!file.exists());
+    assert_eq!(reopened.issuing_for_devices().unwrap(), Some(file.clone()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+    // One that was damaged is put right.
+    fs::write(&file, b"not a certificate").unwrap();
+    reopened.issuing_for_devices().unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn a_root_that_signs_everything_itself_has_no_issuing_ca_to_upload() {
+    let root = Authority::create_root("Lone Root CA", key(), now()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::create(dir.path().join("pki"), root.certificate_der(), ROOT_KEY).unwrap();
+    assert_eq!(store.issuing_for_devices().unwrap(), None);
+}
+
+#[test]
+fn what_a_replacement_left_behind_is_not_there_to_upload_once_asked() {
+    // Stopped before the old file was taken away.
+    let mut pki = pki();
+    let file = pki.store.dir().join("Test Issuing CA.crt");
+    let old = fs::read_to_string(&file).unwrap();
+    let replacement = pki
+        .root
+        .create_issuing("Second Issuing CA", key(), now())
+        .unwrap();
+    pki.store
+        .set_issuing(replacement.certificate_der(), 2002)
+        .unwrap();
+    fs::write(&file, old).unwrap();
+
+    Store::open(pki.store.dir())
+        .unwrap()
+        .issuing_for_devices()
+        .unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
+fn an_issuing_ca_is_set_also_where_its_file_to_upload_cannot_be_written() {
+    // It is on its YubiKey and in the workspace by then, and the file is
+    // only a copy. A folder stands in its place here.
+    let at = now();
+    let root = Authority::create_root("Test Root CA", key(), at).unwrap();
+    let issuing = root.create_issuing("Test Issuing CA", key(), at).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut store =
+        Store::create(dir.path().join("pki"), root.certificate_der(), ROOT_KEY).unwrap();
+    fs::create_dir_all(store.dir().join("Test Issuing CA.crt/in the way")).unwrap();
+
+    store
+        .set_issuing(issuing.certificate_der(), ISSUING_KEY)
+        .unwrap();
+    assert!(store.issuing_for_devices().is_err());
+    assert_eq!(
+        Store::open(store.dir())
+            .unwrap()
+            .ca_certificate_der(CaRole::Issuing)
+            .unwrap(),
+        issuing.certificate_der()
+    );
 }
 
 /// Issues a web server certificate for one name and enters it into the

@@ -22,11 +22,13 @@ What is in here
   root.pem, issuing.pem   The certificates of your root CA and issuing CA.
                           An authority kept on a single YubiKey has only
                           the root CA, which then signs everything itself.
-  The .crt file           The root CA certificate once more, named after
-                          your CA: the file to install on every computer
-                          and phone that is to trust your certificates.
-                          The app has the steps, in the menu of the root
-                          CA.
+  The .crt files          The certificates of your CAs once more, each
+                          named after its CA. Install the one of the root
+                          CA on every computer and phone that is to trust
+                          your certificates. The app has the steps, in
+                          the menu of the root CA. Upload the one of the
+                          issuing CA to a device that wants the
+                          intermediate CA separately.
   crl/                    The current revocation list of each CA, once it
                           signed one: the file devices need in order to
                           refuse a revoked certificate.

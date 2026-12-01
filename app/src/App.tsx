@@ -255,9 +255,17 @@ export default function App() {
     [pki, showChanged],
   );
 
+  const pkiPath = pki?.path ?? null;
+
+  // A workspace from before lacks its issuing CA as a file to upload, and
+  // gets it once it is open here: looking at a workspace writes nothing.
+  // Without the file everything else works, so nothing is said of it.
+  useEffect(() => {
+    if (pkiPath !== null) void api.issuingForDevices(pkiPath).catch(() => {});
+  }, [pkiPath]);
+
   // Which issuing CA belongs is judged against the open PKI's root, so
   // the keys are looked at again whenever another folder is opened.
-  const pkiPath = pki?.path ?? null;
   const refreshDevices = useCallback(async () => {
     try {
       setDevices(await api.devices(pkiPath));

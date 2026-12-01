@@ -15,6 +15,8 @@
 //! root.pem              root CA certificate
 //! <root CA name>.crt    the same, in the form devices install to trust it
 //! issuing.pem           issuing CA certificate
+//! <issuing CA name>.crt the same once more, to upload to devices that want
+//!                       it apart from their own certificate
 //! attestation/          each YubiKey's proof that its CA key was made inside it
 //! certificates/<name>/  one folder per issued certificate, named after it,
 //!                       with the files for its device and nothing else, in
@@ -806,6 +808,9 @@ impl Store {
             self.write(&ca_file(CaRole::Issuing), &encode_pem(certificate_der))?;
             self.write_toml(META_FILE, &self.meta)?;
         }
+        // A copy, which is made again when the app opens the workspace:
+        // the CA is in place, and failing now would say that it is not.
+        let _ = self.issuing_for_devices();
         Ok(replaced)
     }
 
@@ -942,19 +947,62 @@ impl Store {
     /// missing or not what it should be. Returns where the file is.
     pub fn root_for_devices(&self) -> Result<PathBuf, Error> {
         let der = self.ca_certificate_der(CaRole::Root)?;
-        let root = parse(&der)?;
-        let name = root
-            .subject()
-            .iter_common_name()
-            .next()
-            .and_then(|name| name.as_str().ok())
-            .map_or_else(|| "root CA".to_owned(), folder_name);
-        let file = format!("{name}.crt");
+        let file = format!("{}.crt", name_as_file(&parse(&der)?, CaRole::Root));
         let path = self.dir.join(&file);
         if read_bytes(&path).ok().as_deref() != Some(der.as_slice()) {
             self.write_bytes(&file, &der)?;
         }
         Ok(path)
+    }
+
+    /// The issuing CA certificate as a file to upload to a device that
+    /// wants it apart from its own certificate: text (PEM) with the ending
+    /// `.crt`, as `intermediate-ca.crt` is, and named after the CA. `None`
+    /// while the workspace has no issuing CA.
+    ///
+    /// Written when the issuing CA is set, and again here if it is missing
+    /// or not what it should be. That of an issuing CA that was replaced
+    /// is taken away, so that nobody uploads it by mistake; its
+    /// certificate stays in `retired/`.
+    pub fn issuing_for_devices(&self) -> Result<Option<PathBuf>, Error> {
+        if self.meta.issuing.is_none() {
+            return Ok(None);
+        }
+        let der = self.ca_certificate_der(CaRole::Issuing)?;
+        let file = self.issuing_file_for_devices(&der)?;
+        for before in &self.meta.retired {
+            let Ok(old) = read_pem(&self.retired_file(before)) else {
+                continue;
+            };
+            // Only the very file that was written for that CA: another
+            // one under its name is somebody's own.
+            let path = self.dir.join(self.issuing_file_for_devices(&old)?);
+            if old != der && read_bytes(&path).ok().as_deref() == Some(encode_pem(&old).as_bytes())
+            {
+                fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
+            }
+        }
+        let text = encode_pem(&der);
+        let path = self.dir.join(&file);
+        if read_bytes(&path).ok().as_deref() != Some(text.as_bytes()) {
+            self.write(&file, &text)?;
+        }
+        Ok(Some(path))
+    }
+
+    /// What the file of an issuing CA for devices is called. Never as the
+    /// root's, which is the one to trust: two CAs with different names can
+    /// come to the same file name, and on a disk that takes upper and
+    /// lower case for the same, to the same file.
+    fn issuing_file_for_devices(&self, certificate_der: &[u8]) -> Result<String, Error> {
+        let root_der = self.ca_certificate_der(CaRole::Root)?;
+        let root = name_as_file(&parse(&root_der)?, CaRole::Root);
+        let name = name_as_file(&parse(certificate_der)?, CaRole::Issuing);
+        Ok(if name.to_lowercase() == root.to_lowercase() {
+            format!("{name} (issuing).crt")
+        } else {
+            format!("{name}.crt")
+        })
     }
 
     /// The proof kept for one of the CAs that its key was generated inside
@@ -2452,6 +2500,16 @@ fn role_name(role: CaRole) -> &'static str {
         CaRole::Root => "root",
         CaRole::Issuing => "issuing",
     }
+}
+
+/// The name of a CA as the name of a file, without an ending.
+fn name_as_file(certificate: &X509Certificate<'_>, role: CaRole) -> String {
+    certificate
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|name| name.as_str().ok())
+        .map_or_else(|| format!("{} CA", role_name(role)), folder_name)
 }
 
 fn ca_file(role: CaRole) -> String {

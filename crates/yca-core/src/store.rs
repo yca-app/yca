@@ -958,12 +958,13 @@ impl Store {
     /// The issuing CA certificate as a file to upload to a device that
     /// wants it apart from its own certificate: text (PEM) with the ending
     /// `.crt`, as `intermediate-ca.crt` is, and named after the CA. `None`
-    /// while the workspace has no issuing CA.
+    /// while the workspace has no issuing CA, and where something else
+    /// has that name: it is somebody's own, and it stays.
     ///
-    /// Written when the issuing CA is set, and again here if it is missing
-    /// or not what it should be. That of an issuing CA that was replaced
-    /// is taken away, so that nobody uploads it by mistake; its
-    /// certificate stays in `retired/`.
+    /// Written when the issuing CA is set, and again here if it is
+    /// missing, or is of an earlier certificate of this CA. That of an
+    /// issuing CA that was replaced is taken away, so that nobody uploads
+    /// it by mistake; its certificate stays in `retired/`.
     pub fn issuing_for_devices(&self) -> Result<Option<PathBuf>, Error> {
         if self.meta.issuing.is_none() {
             return Ok(None);
@@ -982,11 +983,18 @@ impl Store {
                 fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
             }
         }
-        let text = encode_pem(&der);
         let path = self.dir.join(&file);
-        if read_bytes(&path).ok().as_deref() != Some(text.as_bytes()) {
-            self.write(&file, &text)?;
+        // Nothing at all, not even a link to nowhere.
+        let is_free = fs::symlink_metadata(&path)
+            .is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound);
+        if !is_free {
+            match copy_written_for(&path, &parse(&der)?) {
+                Some(there) if there == der => return Ok(Some(path)),
+                Some(_earlier) => {}
+                None => return Ok(None),
+            }
         }
+        self.write(&file, &encode_pem(&der))?;
         Ok(Some(path))
     }
 
@@ -2500,6 +2508,17 @@ fn role_name(role: CaRole) -> &'static str {
         CaRole::Root => "root",
         CaRole::Issuing => "issuing",
     }
+}
+
+/// The certificate in a file, if the file is one that
+/// [`Store::issuing_for_devices`] wrote for this CA: one certificate for
+/// the key of the CA, byte for byte as it is written there. A file with
+/// anything else in it is somebody's own.
+fn copy_written_for(file: &Path, ca: &X509Certificate<'_>) -> Option<Vec<u8>> {
+    let there = read_bytes(file).ok()?;
+    let der = pem::parse(&there).ok()?.into_contents();
+    let same_key = parse(&der).ok()?.public_key().raw == ca.public_key().raw;
+    (same_key && encode_pem(&der).as_bytes() == there).then_some(der)
 }
 
 /// The name of a CA as the name of a file, without an ending.

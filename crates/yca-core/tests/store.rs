@@ -1353,10 +1353,75 @@ fn a_workspace_from_before_gets_the_file_to_upload_when_asked() {
     assert_eq!(reopened.issuing_for_devices().unwrap(), Some(file.clone()));
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 
-    // One that was damaged is put right.
-    fs::write(&file, b"not a certificate").unwrap();
-    reopened.issuing_for_devices().unwrap();
-    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    // Once it is there, it is left as it is.
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(reopened.issuing_for_devices().unwrap(), Some(file.clone()));
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
+}
+
+#[test]
+fn a_file_of_the_owners_is_never_written_over() {
+    // Somebody may have put the issuing CA there for a device already,
+    // as a bundle with the root, or anything else under that name.
+    let mut pki = pki();
+    let dir = pki.store.dir().to_owned();
+    let file = dir.join("Test Issuing CA.crt");
+    let bundle = fs::read_to_string(dir.join("issuing.pem")).unwrap()
+        + &fs::read_to_string(dir.join("root.pem")).unwrap();
+    let root = fs::read(dir.join("root.pem")).unwrap();
+    for theirs in [
+        bundle.as_bytes(),
+        &root,
+        pki.issuing.certificate_der(),
+        b"my own notes",
+        b"",
+    ] {
+        fs::write(&file, theirs).unwrap();
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.issuing_for_devices().unwrap(), None);
+        assert_eq!(fs::read(&file).unwrap(), theirs);
+    }
+
+    // Nor for a new issuing CA of the same name, nor through a link.
+    fs::write(&file, &bundle).unwrap();
+    let replacement = pki
+        .root
+        .create_issuing("Test Issuing CA", key(), now())
+        .unwrap();
+    pki.store
+        .set_issuing(replacement.certificate_der(), 2002)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), bundle);
+
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("somewhere else", &file).unwrap();
+    assert_eq!(pki.store.issuing_for_devices().unwrap(), None);
+    assert_eq!(
+        fs::read_link(&file).unwrap(),
+        std::path::Path::new("somewhere else")
+    );
+}
+
+#[test]
+fn a_renewed_certificate_of_the_issuing_ca_takes_over_the_file_to_upload() {
+    // The same CA with a new certificate, as when another tool renewed
+    // it. Nothing is replaced, and the file was written for this CA.
+    let mut pki = pki();
+    let same_key = KeyPair::try_from(pki.issuing.key().serialize_der()).unwrap();
+    let renewed = pki
+        .root
+        .create_issuing("Test Issuing CA", same_key, now())
+        .unwrap();
+    assert_ne!(renewed.certificate_der(), pki.issuing.certificate_der());
+    pki.store
+        .set_issuing(renewed.certificate_der(), ISSUING_KEY)
+        .unwrap();
+    assert!(pki.store.retired().is_empty());
+    let text = fs::read_to_string(pki.store.dir().join("Test Issuing CA.crt")).unwrap();
+    assert_eq!(
+        pem::parse(text).unwrap().contents(),
+        renewed.certificate_der()
+    );
 }
 
 #[test]
@@ -1392,14 +1457,14 @@ fn what_a_replacement_left_behind_is_not_there_to_upload_once_asked() {
 #[test]
 fn an_issuing_ca_is_set_also_where_its_file_to_upload_cannot_be_written() {
     // It is on its YubiKey and in the workspace by then, and the file is
-    // only a copy. A folder stands in its place here.
+    // only a copy. A folder stands where it is written first here.
     let at = now();
     let root = Authority::create_root("Test Root CA", key(), at).unwrap();
     let issuing = root.create_issuing("Test Issuing CA", key(), at).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut store =
         Store::create(dir.path().join("pki"), root.certificate_der(), ROOT_KEY).unwrap();
-    fs::create_dir_all(store.dir().join("Test Issuing CA.crt/in the way")).unwrap();
+    fs::create_dir_all(store.dir().join("Test Issuing CA.crt.tmp/in the way")).unwrap();
 
     store
         .set_issuing(issuing.certificate_der(), ISSUING_KEY)

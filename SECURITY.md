@@ -24,7 +24,7 @@ A report is a vulnerability if it breaks one of these:
 - **What the signing dialog shows is what gets signed.** That goes for requests from the window, the command line and AI agents alike.
 - **No PIN, PUK or password goes to a program.** Nothing in the command line's JSON output, the MCP server or the app's socket takes or gives out a secret.
 - **A YubiKey is written to only where a CA needs it:** PIV slot 9c, and the PIN, PUK and management key. The other PIV slots are touched by nothing but the reset of the PIV application, which says what it destroys and asks for the serial number. FIDO2, OpenPGP and OATH are never touched.
-- **Files are written only inside the workspace folder** the person chose, whatever a certificate, a group or a request is named.
+- **Files are written only inside the workspace folder** the person chose, whatever a certificate, a group or a request is named. The app keeps its own settings, such as which workspace was open last, in its own folders.
 - **A certificate that is not what was asked for is not issued:** the names, the purpose and the validity in it are the ones shown.
 - **The app replaces itself only when asked, and only with a release of the project.** Nothing is downloaded before the person says so, and a download that is not signed with the project's update key, or is not the version that was shown, is not installed.
 

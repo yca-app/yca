@@ -572,7 +572,13 @@ export const api = {
    * to upload to devices.
    */
   issuingForDevices: (path: string): Promise<void> =>
-    inApp ? invoke("issuing_for_devices", { path }) : Promise.resolve(),
+    inApp ? invoke("issuing_for_devices", { path }) : sample.issuingForDevices(path),
+  /**
+   * Notes which workspace is open, `null` for none, for agents that name
+   * none.
+   */
+  noteWorkspace: (path: string | null): Promise<void> =>
+    inApp ? invoke("note_workspace", { path }) : sample.noteWorkspace(path),
   /**
    * Issues a certificate. `onTouch` is called once the YubiKey has taken
    * the PIN and waits to be touched. Rejects with a {@link Failure}.
@@ -1223,6 +1229,12 @@ const sample = {
       );
     }
     return () => timers.forEach((timer) => window.clearTimeout(timer));
+  },
+  issuingForDevices: async (path: string): Promise<void> => {
+    console.info("the issuing CA as a file, in", path);
+  },
+  noteWorkspace: async (path: string | null): Promise<void> => {
+    console.info("the open workspace is", path);
   },
   agentAnswer: async (id: string, reply: AgentReply): Promise<void> => {
     console.info("answer to the program", id, JSON.stringify(reply));

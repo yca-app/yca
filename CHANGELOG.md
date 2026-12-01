@@ -8,6 +8,10 @@ What changed in each release, written for the people who use the app. The format
 
 - **The issuing CA certificate has a file of its own to upload.** Some devices want the intermediate CA uploaded separately. The workspace folder now also holds the issuing CA certificate as a `.crt` file named after the CA, next to the one of the root CA. A workspace you already have gets the file when you open it in the app. If you replace the issuing CA, the file is replaced as well. `issuing.pem` stays as it was.
 
+### Changed
+
+- **An agent does not need to know where the workspace is.** To look at a workspace or to ask for a new certificate, an agent had to name the workspace folder, and nothing told it which folder that was. If it names none, `yca mcp` now uses the workspace that is open in the app, or the one that was open last, and tells the agent which one it is. The request stays with that workspace, even if you open another one before you get to it. For a renewal, a revocation, a deletion and other work in a workspace, the agent still has to name the folder.
+
 ## 1.0.4 (2026-11-29)
 
 ### Changed

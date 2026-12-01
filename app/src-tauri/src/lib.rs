@@ -115,6 +115,15 @@ fn issuing_for_devices(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Notes which workspace is open in the window, or that none is, for
+/// agents that name none.
+#[tauri::command(async)]
+fn note_workspace(path: Option<String>) -> Result<(), String> {
+    let folder = yca_core::agent::app_folder().ok_or("this system has no folder for the app")?;
+    yca_core::agent::note_workspace(&folder, path.as_deref().map(Path::new))
+        .map_err(|e| e.to_string())
+}
+
 /// A workspace as the window shows it, or why it cannot be shown.
 pub(crate) fn pki_view(store: &Store) -> Result<PkiView, String> {
     view::workspace(store).map_err(|e| e.to_string())
@@ -145,6 +154,7 @@ pub fn run() {
             agent::answer_agent,
             root_for_devices,
             issuing_for_devices,
+            note_workspace,
             adopt::adopt_pki,
             adopt::adoption_keys,
             adopt::adopt_issuing,

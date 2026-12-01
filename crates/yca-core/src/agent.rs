@@ -17,17 +17,24 @@
 //! ask the app to show a dialog and nothing more: what is signed is
 //! decided by whoever sits at the window.
 //!
+//! In the same folder the app notes which workspace is open. A program
+//! that wants to look at a workspace, or asks for a new certificate,
+//! can then do so without knowing where the workspace is.
+//!
 //! The person is never interrupted. A request that arrives while they are
 //! in the middle of something waits until they are done, and one whose
 //! program has gone away in the meantime is dropped: the connection is the
 //! request, and closing it takes the request back.
 
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounded::{Unread, read_ordinary_file};
 use crate::device::CaRole;
-use crate::{ExportForm, LeafProfile};
+use crate::{Error, ExportForm, LeafProfile};
 
 /// The name the app goes by on its system: the identifier of its bundle,
 /// and the name of its folder among its user's application data. It stays
@@ -55,6 +62,99 @@ pub fn app_folder() -> Option<PathBuf> {
 /// `None` where that folder cannot be told.
 pub fn socket_path() -> Option<PathBuf> {
     Some(app_folder()?.join("agent.sock"))
+}
+
+/// The file in the app's folder that says which workspace is open.
+const NOTE_FILE: &str = "open-workspace.json";
+
+/// Far more than the longest path there can be.
+const LARGEST_NOTE: u64 = 64 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Note {
+    path: PathBuf,
+}
+
+/// Notes in the app's folder which workspace is open in the window, for
+/// programs that ask for something and name none. It stays noted when
+/// the app is closed, as the one that was open last. `None` says that
+/// none is open.
+///
+/// Where it cannot be noted, nothing stays noted: the workspace before
+/// would be taken for the one that is open.
+pub fn note_workspace(app_folder: &Path, workspace: Option<&Path>) -> Result<(), Error> {
+    let note = app_folder.join(NOTE_FILE);
+    let forget = || match std::fs::remove_file(&note) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(cannot("remove", &note, e)),
+        _ => Ok(()),
+    };
+    let Some(workspace) = workspace else {
+        return forget();
+    };
+    if noted_workspace(app_folder).is_ok_and(|noted| noted.as_deref() == Some(workspace)) {
+        return Ok(());
+    }
+    write_note(app_folder, &note, workspace).inspect_err(|_| {
+        let _ = forget();
+    })
+}
+
+/// Writes the note in one step, so that nobody reads half of one, and for
+/// nobody else to read.
+fn write_note(app_folder: &Path, note: &Path, workspace: &Path) -> Result<(), Error> {
+    let text = serde_json::to_vec(&Note {
+        path: workspace.to_owned(),
+    })
+    .map_err(|e| Error::Store(format!("could not encode the open workspace: {e}")))?;
+    std::fs::create_dir_all(app_folder)
+        .and_then(|()| std::fs::set_permissions(app_folder, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| cannot("prepare", app_folder, e))?;
+    let temporary = app_folder.join(format!("{NOTE_FILE}.tmp"));
+    // Made anew, never opened, so that a link under that name is not
+    // followed.
+    let _ = std::fs::remove_file(&temporary);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(&text)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temporary, note));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written.map_err(|e| cannot("write", note, e))
+}
+
+/// The workspace that is open in the app, or was open last, as noted in
+/// the app's folder. `None` if none is. That a folder is noted says
+/// nothing of whether it is still there, or still a workspace.
+pub fn noted_workspace(app_folder: &Path) -> Result<Option<PathBuf>, Error> {
+    let note = app_folder.join(NOTE_FILE);
+    let text = match read_ordinary_file(&note, LARGEST_NOTE) {
+        Ok(text) => text,
+        Err(Unread::Io(e)) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(Unread::Io(e)) => return Err(cannot("read", &note, e)),
+        Err(Unread::NotAFile | Unread::TooLarge) => return Err(no_note(&note)),
+    };
+    match serde_json::from_slice::<Note>(&text) {
+        Ok(Note { path }) if path.is_absolute() => Ok(Some(path)),
+        _ => Err(no_note(&note)),
+    }
+}
+
+fn cannot(what: &str, path: &Path, why: std::io::Error) -> Error {
+    Error::Store(format!("could not {what} {}: {why}", path.display()))
+}
+
+fn no_note(note: &Path) -> Error {
+    Error::Store(format!(
+        "{} does not say which workspace is open; opening one in the app writes it again",
+        note.display()
+    ))
 }
 
 /// What a program asks the app to put before the person.
@@ -270,6 +370,105 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// What the folder of the app holds by now, sorted.
+    fn files_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_open_workspace_is_noted_until_another_one_is_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        // Not there before the app was ever started.
+        let app = dir.path().join("app");
+        assert_eq!(noted_workspace(&app).unwrap(), None);
+
+        for workspace in ["/Users/demo/Home CA", "/Volumes/Údaje/\"CA\"\n2"] {
+            note_workspace(&app, Some(Path::new(workspace))).unwrap();
+            assert_eq!(
+                noted_workspace(&app).unwrap().as_deref(),
+                Some(Path::new(workspace))
+            );
+            assert_eq!(files_in(&app), [NOTE_FILE]);
+        }
+
+        note_workspace(&app, None).unwrap();
+        assert_eq!(noted_workspace(&app).unwrap(), None);
+        // And none once more is nothing to complain about.
+        note_workspace(&app, None).unwrap();
+    }
+
+    #[test]
+    fn only_its_user_can_reach_the_note() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        note_workspace(&app, Some(Path::new("/Users/demo/Home CA"))).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&app), 0o700);
+        assert_eq!(mode(&app.join(NOTE_FILE)), 0o600);
+    }
+
+    #[test]
+    fn the_same_workspace_again_is_not_written_again() {
+        // The window notes it each time it looks at the workspace.
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join(NOTE_FILE);
+        let workspace = Path::new("/Users/demo/Home CA");
+        note_workspace(dir.path(), Some(workspace)).unwrap();
+        let written = std::fs::metadata(&note).unwrap().ino();
+        note_workspace(dir.path(), Some(workspace)).unwrap();
+        assert_eq!(std::fs::metadata(&note).unwrap().ino(), written);
+    }
+
+    #[test]
+    fn a_note_that_says_no_workspace_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join(NOTE_FILE);
+        for said in [
+            "",
+            "/Users/demo/Home CA",
+            "{}",
+            r#"{"path":7}"#,
+            r#"{"path":""}"#,
+            r#"{"path":"Home CA"}"#,
+        ] {
+            std::fs::write(&note, said).unwrap();
+            assert!(noted_workspace(dir.path()).is_err(), "{said:?}");
+        }
+        // Something that cannot be read like a file is not waited on.
+        std::fs::remove_file(&note).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &note).unwrap();
+        assert!(noted_workspace(dir.path()).is_err());
+
+        // The next workspace that is opened is noted all the same.
+        let workspace = Path::new("/Users/demo/Home CA");
+        note_workspace(dir.path(), Some(workspace)).unwrap();
+        assert_eq!(
+            noted_workspace(dir.path()).unwrap().as_deref(),
+            Some(workspace)
+        );
+    }
+
+    #[test]
+    fn a_workspace_that_cannot_be_noted_leaves_none_noted() {
+        // The one before would be taken for the one that is open. A
+        // folder stands where the note is written first.
+        let dir = tempfile::tempdir().unwrap();
+        note_workspace(dir.path(), Some(Path::new("/Users/demo/Home CA"))).unwrap();
+        std::fs::create_dir_all(dir.path().join(format!("{NOTE_FILE}.tmp/in the way"))).unwrap();
+
+        assert!(note_workspace(dir.path(), Some(Path::new("/Users/demo/Work CA"))).is_err());
+        assert_eq!(noted_workspace(dir.path()).unwrap(), None);
+    }
 
     #[test]
     fn a_request_reads_the_way_the_window_spells_it() {

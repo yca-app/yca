@@ -48,8 +48,15 @@ fn patience() -> Duration {
 const INSTRUCTIONS: &str = "\
 yca keeps a private certificate authority (CA) whose keys live on YubiKeys. \
 A workspace is the folder that holds everything about one CA: its \
-certificates, their files and the list of what was issued. Tools take the \
-workspace folder as an absolute path.
+certificates, their files and the list of what was issued.
+
+You do not need to know where the workspace is, or to ask the person. If you \
+leave out `workspace`, get_workspace, trust_info, issue_certificate and \
+sign_request use the one that is open in the app, or was open last. Their \
+answers name its folder: get_workspace in `path`, the others in `workspace`. \
+All other tools that work in a workspace need `workspace`, as an absolute \
+path. Give them the folder from the answer: you then stay with the workspace \
+you looked at, even if the person opens another one meanwhile.
 
 You can look and sort by yourself: list_devices, get_workspace, trust_info, \
 set_group, repackage_certificate, revoke_certificate, revoke_replaced_ca, and \
@@ -113,9 +120,8 @@ struct Server {
     /// What the program at the other end calls itself; what the person is
     /// shown as the one who asks.
     client: Option<String>,
-    /// Requests that are with the person at the window, by their id, with
-    /// what the window last said of them.
-    waiting: HashMap<String, (Desk, Heard)>,
+    /// Requests that are with the person at the window, by their id.
+    waiting: HashMap<String, Handed>,
     /// How many requests were handed over, to tell them apart.
     handed: u64,
 }
@@ -195,9 +201,10 @@ impl Server {
             }
             "get_workspace" => get_workspace(arguments),
             "trust_info" => {
-                let store = Store::open(folder(arguments)?)?;
+                let store = Store::open(named_or_open_folder(arguments)?)?;
                 let prints = store.ca_fingerprints(device::CaRole::Root)?;
                 Ok(json!({
+                    "workspace": store.dir().to_string_lossy(),
                     "file": store.root_for_devices()?.to_string_lossy(),
                     "sha256": prints.sha256,
                     "sha1": prints.sha1,
@@ -319,7 +326,7 @@ impl Server {
             }
             "issue_certificate" => {
                 let ask: Ask = asked("issue", arguments, &[])?;
-                self.hand_over(arguments, ask)
+                self.hand_over(named_or_open_folder(arguments)?, ask)
             }
             "sign_request" => {
                 let ask: Ask = asked("sign-request", arguments, &[("csr_file", "csrPath")])?;
@@ -335,19 +342,19 @@ impl Server {
                          made the request: `files` is fullchain or separate here"
                     );
                 }
-                self.hand_over(arguments, ask)
+                self.hand_over(named_or_open_folder(arguments)?, ask)
             }
             "reissue_certificate" => {
                 let ask: Ask = asked("reissue", arguments, &[])?;
-                self.hand_over(arguments, ask)
+                self.hand_over(folder(arguments)?, ask)
             }
             "sign_revocation_list" => {
                 let ask: Ask = asked("sign-list", arguments, &[("ca", "role")])?;
-                self.hand_over(arguments, ask)
+                self.hand_over(folder(arguments)?, ask)
             }
             "delete_certificate" => {
                 let ask: Ask = asked("delete", arguments, &[])?;
-                self.hand_over(arguments, ask)
+                self.hand_over(folder(arguments)?, ask)
             }
             "open_setup" => {
                 let ask = Ask::Setup {
@@ -359,45 +366,44 @@ impl Server {
             }
             "wait_for_request" => {
                 let id = text(arguments, "request_id")?;
-                let (desk, heard) = self.waiting.remove(&id).ok_or_else(|| {
+                let handed = self.waiting.remove(&id).ok_or_else(|| {
                     anyhow!("no request {id} is waiting; it has ended or was never made")
                 })?;
-                self.settle(id, desk, heard)
+                self.settle(id, handed)
             }
             // Letting go of the line to the app is what takes a request
             // back: the window closes its dialog, or does not show it.
             "cancel_request" => {
                 let id = text(arguments, "request_id")?;
-                let (mut desk, _) = self.waiting.remove(&id).ok_or_else(|| {
+                let mut handed = self.waiting.remove(&id).ok_or_else(|| {
                     anyhow!("no request {id} is waiting; it has ended or was never made")
                 })?;
                 // The person may have finished it before it was taken back:
                 // what the window has said by now is heard first.
-                while let Ok(Some(reply)) = desk.wait(Duration::from_millis(20)) {
+                while let Ok(Some(reply)) = handed.desk.wait(Duration::from_millis(20)) {
                     match reply {
-                        Reply::Done { result } => {
-                            return Ok(json!({ "state": "done", "result": result }));
-                        }
-                        Reply::Declined => return Ok(declined()),
+                        Reply::Done { result } => return Ok(handed.done(result)),
+                        Reply::Declined => return Ok(handed.declined()),
                         Reply::Failed { message } => bail!(message),
                         Reply::Queued | Reply::Shown => {}
                     }
                 }
-                Ok(json!({
+                Ok(handed.answer(json!({
                     "state": "cancelled",
                     "message": "The request is taken back: its dialog is closed, or it is not \
                                 shown. If the person had confirmed it already, it is carried out \
                                 all the same, and you are not told how it ended; look at the \
                                 workspace to see.",
-                }))
+                })))
             }
             other => bail!("yca has no tool called {other}"),
         }
     }
 
-    /// Hands a request about a workspace to the app.
-    fn hand_over(&mut self, arguments: &Value, ask: Ask) -> Result<Value> {
-        let workspace = folder(arguments)?;
+    /// Hands a request about a workspace to the app. The app is always
+    /// told which one: left to it, a request that has to wait would go to
+    /// whichever workspace is open when its turn comes.
+    fn hand_over(&mut self, workspace: PathBuf, ask: Ask) -> Result<Value> {
         // Not worth bothering the person with if the folder is no workspace.
         Store::open(&workspace)?;
         self.hand(Some(workspace), ask)
@@ -416,17 +422,29 @@ impl Server {
             ask,
         };
         let desk = reach_the_app(&request)?;
-        self.settle(id, desk, Heard::Nothing)
+        // A workspace that is yet to be started is none to go on with.
+        let workspace = match request.ask {
+            Ask::Adopt { .. } => None,
+            _ => request.workspace,
+        };
+        let heard = Heard::Nothing;
+        self.settle(
+            id,
+            Handed {
+                desk,
+                heard,
+                workspace,
+            },
+        )
     }
 
     /// Waits for the person, for as long as one call may take, and says
-    /// where things stand. `heard` is what the window said of the request
-    /// before.
+    /// where things stand.
     ///
     /// A request that has to wait behind something the person has open is
     /// said at once: the person is not looking for a dialog that does not
     /// come, and only the agent can tell them why.
-    fn settle(&mut self, id: String, mut desk: Desk, mut heard: Heard) -> Result<Value> {
+    fn settle(&mut self, id: String, mut handed: Handed) -> Result<Value> {
         let started = Instant::now();
         let patience = patience();
         loop {
@@ -434,23 +452,21 @@ impl Server {
             let reply = if left.is_zero() {
                 None
             } else {
-                desk.wait(left)?
+                handed.desk.wait(left)?
             };
             match reply {
                 Some(Reply::Queued) => {
-                    let told = heard == Heard::Queued;
-                    heard = Heard::Queued;
+                    let told = handed.heard == Heard::Queued;
+                    handed.heard = Heard::Queued;
                     if !told {
-                        return Ok(self.not_yet(id, desk, heard));
+                        return Ok(self.not_yet(id, handed));
                     }
                 }
-                Some(Reply::Shown) => heard = Heard::Shown,
-                Some(Reply::Done { result }) => {
-                    return Ok(json!({ "state": "done", "result": result }));
-                }
-                Some(Reply::Declined) => return Ok(declined()),
+                Some(Reply::Shown) => handed.heard = Heard::Shown,
+                Some(Reply::Done { result }) => return Ok(handed.done(result)),
+                Some(Reply::Declined) => return Ok(handed.declined()),
                 Some(Reply::Failed { message }) => bail!(message),
-                None if heard != Heard::Nothing => return Ok(self.not_yet(id, desk, heard)),
+                None if handed.heard != Heard::Nothing => return Ok(self.not_yet(id, handed)),
                 None => bail!("the app took the request and said nothing about it; ask again"),
             }
         }
@@ -458,9 +474,8 @@ impl Server {
 
     /// Keeps a request the person has not finished, and tells the agent
     /// where it is.
-    fn not_yet(&mut self, id: String, desk: Desk, heard: Heard) -> Value {
-        self.waiting.insert(id.clone(), (desk, heard));
-        if heard == Heard::Queued {
+    fn not_yet(&mut self, id: String, handed: Handed) -> Value {
+        let answer = handed.answer(if handed.heard == Heard::Queued {
             json!({
                 "state": "queued",
                 "request_id": id,
@@ -481,17 +496,44 @@ impl Server {
                             until the person answers it, you take it back with \
                             cancel_request, or this session ends.",
             })
-        }
+        });
+        self.waiting.insert(id, handed);
+        answer
     }
 }
 
-/// What an agent is told of a request the person turned down.
-fn declined() -> Value {
-    json!({
-        "state": "declined",
-        "message": "The person closed the dialog without doing it. Do not ask again unless they \
-                    tell you to.",
-    })
+/// A request that is with the person at the window.
+struct Handed {
+    desk: Desk,
+    /// What the window last said of it.
+    heard: Heard,
+    /// The folder of the workspace it is about, where it is about one.
+    workspace: Option<String>,
+}
+
+impl Handed {
+    /// What an agent is told of it, with the workspace it is about. The
+    /// agent may have named none, and this is the one to go on with.
+    fn answer(&self, mut told: Value) -> Value {
+        if let Some(workspace) = &self.workspace {
+            told["workspace"] = json!(workspace);
+        }
+        told
+    }
+
+    /// The same of one the person did.
+    fn done(&self, result: Value) -> Value {
+        self.answer(json!({ "state": "done", "result": result }))
+    }
+
+    /// The same of one the person turned down.
+    fn declined(&self) -> Value {
+        self.answer(json!({
+            "state": "declined",
+            "message": "The person closed the dialog without doing it. Do not ask again unless \
+                        they tell you to.",
+        }))
+    }
 }
 
 /// What the window has said of a request so far.
@@ -582,7 +624,7 @@ fn camel(name: &str) -> String {
 /// The workspace as a client is shown it, narrowed down if asked: a
 /// workspace with hundreds of certificates is a lot to read in one go.
 fn get_workspace(arguments: &Value) -> Result<Value> {
-    let store = Store::open(folder(arguments)?)?;
+    let store = Store::open(named_or_open_folder(arguments)?)?;
     let mut workspace = view::workspace(&store)?;
     let total = workspace.certificates.len();
     let groups = store.groups();
@@ -657,14 +699,45 @@ fn folder(arguments: &Value) -> Result<PathBuf> {
     })
 }
 
-fn optional_folder(arguments: &Value) -> Result<Option<PathBuf>> {
-    let Some(given) = arguments["workspace"]
-        .as_str()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    else {
-        return Ok(None);
+/// The workspace folder a tool is about, or the one that is open in the
+/// app, or was open last, where none is named.
+///
+/// Only for looking at a workspace and for asking for a new certificate.
+/// The person may open another workspace between two steps of an agent.
+/// Work on what it read in one is not to be done in the other, so there
+/// the agent says which.
+fn named_or_open_folder(arguments: &Value) -> Result<PathBuf> {
+    if let Some(named) = optional_folder(arguments)? {
+        return Ok(named);
+    }
+    let advice = "Ask the person to open the workspace in the app, or to tell you its folder.";
+    // Read from what the app has noted. The app is not started for it.
+    let noted = match agent::app_folder() {
+        Some(app) => agent::noted_workspace(&app).map_err(|why| anyhow!("{why}. {advice}"))?,
+        None => None,
     };
+    let Some(open) = noted else {
+        bail!("No workspace is open in the app. {advice}");
+    };
+    if let Err(why) = Store::open(&open) {
+        bail!(
+            "{}, which is open in the app or was open last, cannot be used: {why}. {advice}",
+            open.display()
+        );
+    }
+    Ok(open)
+}
+
+fn optional_folder(arguments: &Value) -> Result<Option<PathBuf>> {
+    let given = match &arguments["workspace"] {
+        Value::Null => return Ok(None),
+        Value::String(given) => given.trim(),
+        // Not taken for none: it was meant to name one.
+        _ => bail!("`workspace` has to be text: the workspace folder, as an absolute path"),
+    };
+    if given.is_empty() {
+        return Ok(None);
+    }
     // A home folder is often written the short way.
     let path = match (given.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => Path::new(&home).join(rest),
@@ -681,6 +754,11 @@ fn tools() -> Value {
     let workspace = json!({
         "type": "string",
         "description": "The workspace folder of the CA, as an absolute path.",
+    });
+    let workspace_or_open = json!({
+        "type": "string",
+        "description": "The workspace folder of the CA, as an absolute path. Leave out for the \
+                        workspace that is open in the app, or was open last.",
     });
     let profile = json!({
         "type": "string",
@@ -768,10 +846,10 @@ fn tools() -> Value {
             "get_workspace",
             "Workspace and its certificates",
             "The CAs of a workspace, how their revocation lists stand, the groups, and the \
-             certificates with status, expiry, group and where their files are. Narrow a large \
-             workspace down with group, status or search.".to_owned(),
+             certificates with status, expiry, group and where their files are. Its folder is \
+             in `path`. Narrow a large workspace down with group, status or search.".to_owned(),
             json!({
-                "workspace": workspace,
+                "workspace": workspace_or_open,
                 "group": { "type": "string", "description": "Only the certificates of this group." },
                 "status": {
                     "type": "string",
@@ -784,7 +862,7 @@ fn tools() -> Value {
                                     serial number begins with it.",
                 },
             }),
-            &["workspace"],
+            &[],
             reads.clone(),
         ),
         tool(
@@ -792,8 +870,8 @@ fn tools() -> Value {
             "How devices come to trust the CA",
             "The root CA certificate as a file to install on computers and phones that are to \
              trust this CA, and its fingerprints to compare. The file is not a secret.".to_owned(),
-            json!({ "workspace": workspace }),
-            &["workspace"],
+            json!({ "workspace": workspace_or_open }),
+            &[],
             reads,
         ),
         tool(
@@ -874,7 +952,7 @@ fn tools() -> Value {
             format!("Asks for a new certificate with a new private key. {handed} The files are \
                      written into the certificate's folder in the workspace."),
             json!({
-                "workspace": workspace,
+                "workspace": workspace_or_open,
                 "profile": profile,
                 "names": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Host names or IP addresses for a server or gateway; one name or e-mail address for a client. The first is the main name." },
                 "files": files_with_key,
@@ -884,7 +962,7 @@ fn tools() -> Value {
                 "sign_with_root": with_root,
                 "group": group,
             }),
-            &["workspace", "profile", "names"],
+            &["profile", "names"],
             changes.clone(),
         ),
         tool(
@@ -892,7 +970,7 @@ fn tools() -> Value {
             "Sign a device's request (CSR)",
             format!("Asks for a certificate for a request file (CSR) made by a device that keeps its own private key. {handed}"),
             json!({
-                "workspace": workspace,
+                "workspace": workspace_or_open,
                 "csr_file": { "type": "string", "description": "The request file, PEM or DER, as an absolute path." },
                 "profile": profile,
                 "names": { "type": "array", "items": { "type": "string" }, "description": "The names to certify. Leave out to use the names the device asked for." },
@@ -901,7 +979,7 @@ fn tools() -> Value {
                 "sign_with_root": with_root,
                 "group": group,
             }),
-            &["workspace", "csr_file", "profile"],
+            &["csr_file", "profile"],
             changes.clone(),
         ),
         tool(

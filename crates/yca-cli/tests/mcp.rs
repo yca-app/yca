@@ -3,12 +3,13 @@
 //! for by a socket that answers as the window would.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use yca_core::agent::{APP_IDENTIFIER, note_workspace};
 use yca_core::device::CaRole;
 use yca_core::{Authority, KeyPair, LeafRequest, PKCS_ECDSA_P256_SHA256, Store};
 
@@ -37,6 +38,37 @@ fn workspace(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The home folder of a server that is started with this socket.
+fn home(socket: &Path) -> &Path {
+    socket.parent().unwrap()
+}
+
+/// The app's folder, as that server finds it.
+fn app_folder(socket: &Path) -> PathBuf {
+    home(socket)
+        .join(if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".local/share"
+        })
+        .join(APP_IDENTIFIER)
+}
+
+/// Opens a workspace in the app, as far as that server can tell.
+fn open_in_the_app(socket: &Path, workspace: &Path) {
+    note_workspace(&app_folder(socket), Some(workspace)).unwrap();
+}
+
+/// The window's end of one request, and the request.
+fn taken_by_the_window(listener: &UnixListener) -> (UnixStream, Value) {
+    let (stream, _) = listener.accept().unwrap();
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    (stream, serde_json::from_str(&line).unwrap())
+}
+
 /// The program at the other end of the server.
 struct Agent {
     server: Child,
@@ -50,6 +82,10 @@ impl Agent {
         let mut server = Command::new(env!("CARGO_BIN_EXE_yca"))
             .arg("mcp")
             .env("YCA_AGENT_SOCKET", socket)
+            // Which workspace is open in the app is noted in the app's
+            // folder. That of whoever runs the tests is not looked at.
+            .env("HOME", home(socket))
+            .env_remove("XDG_DATA_HOME")
             // One call waits this long for the person, not most of a minute.
             .env("YCA_AGENT_PATIENCE_MS", "150")
             .stdin(Stdio::piped())
@@ -125,6 +161,12 @@ fn an_agent_reads_and_sorts_a_workspace_by_itself() {
             .as_str()
             .unwrap()
             .contains("Never ask for a PIN")
+    );
+    assert!(
+        hello["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("You do not need to know where the workspace is")
     );
     // A notification gets no answer; the next answer is the next request's.
     writeln!(
@@ -681,4 +723,234 @@ fn a_request_finished_before_it_is_taken_back_is_told_as_finished() {
     assert_eq!(said["result"]["number"], 4);
     drop(agent);
     window.join().unwrap();
+}
+
+#[test]
+fn an_agent_that_names_no_workspace_looks_at_the_open_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home_ca, work_ca) = (dir.path().join("Home CA"), dir.path().join("Work CA"));
+    workspace(&home_ca);
+    workspace(&work_ca);
+    // The app is not running, and is not needed to look at a workspace.
+    let socket = dir.path().join("no-app.sock");
+    let mut agent = Agent::start(&socket);
+
+    for open in [&home_ca, &work_ca] {
+        open_in_the_app(&socket, open);
+        let folder = open.to_str().unwrap();
+        // Left out, null and blank all name none.
+        for arguments in [
+            json!({}),
+            json!({ "workspace": null }),
+            json!({ "workspace": " " }),
+        ] {
+            let (failed, seen) = agent.call("get_workspace", arguments);
+            assert!(!failed, "{seen}");
+            assert_eq!(seen["path"], folder);
+        }
+        let (failed, seen) = agent.call("trust_info", json!({}));
+        assert!(!failed, "{seen}");
+        assert_eq!(seen["workspace"], folder);
+        assert!(Path::new(seen["file"].as_str().unwrap()).starts_with(open));
+    }
+
+    // One that is named is the one that is meant.
+    let (failed, seen) = agent.call("get_workspace", json!({ "workspace": home_ca }));
+    assert!(!failed, "{seen}");
+    assert_eq!(seen["path"], home_ca.to_str().unwrap());
+}
+
+#[test]
+fn a_request_stays_with_the_workspace_that_was_open_when_it_was_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home_ca, work_ca) = (dir.path().join("Home CA"), dir.path().join("Work CA"));
+    workspace(&home_ca);
+    workspace(&work_ca);
+    let (home_folder, work_folder) = (home_ca.to_str().unwrap(), work_ca.to_str().unwrap());
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut agent = Agent::start(&socket);
+
+    // Asked for while one workspace is open, and the person is busy.
+    open_in_the_app(&socket, &home_ca);
+    let window = std::thread::spawn(move || {
+        let (mut stream, request) = taken_by_the_window(&listener);
+        writeln!(stream, r#"{{"state":"queued"}}"#).unwrap();
+        (listener, stream, request)
+    });
+    let (failed, said) = agent.call(
+        "issue_certificate",
+        json!({ "profile": "tls-server", "names": ["nas.home.example"] }),
+    );
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "queued");
+    assert_eq!(said["workspace"], home_folder);
+    let (listener, mut stream, request) = window.join().unwrap();
+    assert_eq!(request["workspace"], home_folder);
+    let id = said["request_id"].clone();
+
+    // They open another workspace, and then see to the request.
+    open_in_the_app(&socket, &work_ca);
+    writeln!(stream, r#"{{"state":"shown"}}"#).unwrap();
+    let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "waiting");
+    assert_eq!(said["workspace"], home_folder);
+    writeln!(stream, r#"{{"state":"done","result":{{"serial":"ab12"}}}}"#).unwrap();
+    let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done");
+    assert_eq!(said["workspace"], home_folder);
+
+    // What is asked for next is for the one that is open now. How it
+    // ends makes no difference to what the agent is told of it.
+    let window = std::thread::spawn(move || {
+        let (mut stream, declined) = taken_by_the_window(&listener);
+        writeln!(stream, r#"{{"state":"declined"}}"#).unwrap();
+        let (mut queued, taken_back) = taken_by_the_window(&listener);
+        writeln!(queued, r#"{{"state":"queued"}}"#).unwrap();
+        (queued, [declined, taken_back])
+    });
+    let csr = json!({ "csr_file": "/tmp/device.csr", "profile": "tls-server" });
+    let (failed, said) = agent.call("sign_request", csr.clone());
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "declined");
+    assert_eq!(said["workspace"], work_folder);
+    let (failed, said) = agent.call("sign_request", csr);
+    assert!(!failed, "{said}");
+    let (failed, said) = agent.call(
+        "cancel_request",
+        json!({ "request_id": said["request_id"] }),
+    );
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "cancelled");
+    assert_eq!(said["workspace"], work_folder);
+    let (_queued, requests) = window.join().unwrap();
+    for request in requests {
+        assert_eq!(request["workspace"], work_folder);
+    }
+}
+
+#[test]
+fn work_on_what_is_in_a_workspace_needs_the_workspace_named() {
+    // The person may open another one between two steps of an agent. What
+    // it read in the first is then not done to the second.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    let serials = workspace(&path);
+    let socket = dir.path().join("no-app.sock");
+    open_in_the_app(&socket, &path);
+    let mut agent = Agent::start(&socket);
+
+    let takes_the_open_one = [
+        "get_workspace",
+        "trust_info",
+        "issue_certificate",
+        "sign_request",
+    ];
+    let listed = agent.ask("tools/list", json!({}));
+    let mut names_one = Vec::new();
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let schema = &tool["inputSchema"];
+        if schema["properties"]["workspace"].is_null() || name == "list_devices" {
+            continue;
+        }
+        let required = schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("workspace"));
+        assert_eq!(required, !takes_the_open_one.contains(&name), "{name}");
+        let said = schema["properties"]["workspace"]["description"]
+            .as_str()
+            .unwrap();
+        assert_eq!(said.contains("open in the app"), !required, "{name}");
+        if required {
+            names_one.push(name.to_owned());
+        }
+    }
+    assert_eq!(names_one.len(), 8, "{names_one:?}");
+
+    let before = std::fs::read(path.join("index.toml")).unwrap();
+    for name in names_one {
+        // Everything the tools ask for but the workspace.
+        let (failed, said) = agent.call(
+            &name,
+            json!({
+                "serial": serials[0],
+                "serials": [serials[0]],
+                "files": "separate",
+                "ca": "issuing",
+                "group": "Acme",
+            }),
+        );
+        assert!(
+            failed && said.as_str().unwrap().contains("`workspace` is required"),
+            "{name}: {said}"
+        );
+    }
+    assert_eq!(std::fs::read(path.join("index.toml")).unwrap(), before);
+}
+
+#[test]
+fn an_agent_is_told_what_to_do_where_no_workspace_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agent.sock");
+    // The window is there, and nothing of this is to reach it.
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut agent = Agent::start(&socket);
+    let issue = json!({ "profile": "tls-server", "names": ["nas.home.example"] });
+    let calls = [("get_workspace", json!({})), ("issue_certificate", issue)];
+
+    let mut told = |expected: &[&str]| {
+        for (tool, arguments) in &calls {
+            let (failed, said) = agent.call(tool, arguments.clone());
+            assert!(failed, "{tool}: {said}");
+            for part in expected {
+                assert!(said.as_str().unwrap().contains(part), "{tool}: {said}");
+            }
+        }
+    };
+    let advice = "Ask the person to open the workspace in the app";
+    told(&["No workspace is open in the app", advice]);
+
+    // It was open, and then its disk was unplugged, or it was moved.
+    let gone = dir.path().join("Gone CA");
+    open_in_the_app(&socket, &gone);
+    told(&[gone.to_str().unwrap(), "is not a workspace folder", advice]);
+    // It is there, and something is wrong with it.
+    let broken = dir.path().join("Broken CA");
+    workspace(&broken);
+    std::fs::write(broken.join("index.toml"), "").unwrap();
+    open_in_the_app(&socket, &broken);
+    told(&[broken.to_str().unwrap(), "is empty", advice]);
+    // What the app noted cannot be read.
+    std::fs::write(app_folder(&socket).join("open-workspace.json"), "{").unwrap();
+    told(&["does not say which workspace is open", advice]);
+
+    assert!(listener.accept().is_err(), "something reached the window");
+}
+
+#[test]
+fn a_workspace_that_is_no_path_is_not_taken_for_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    workspace(&path);
+    let socket = dir.path().join("no-app.sock");
+    open_in_the_app(&socket, &path);
+    let mut agent = Agent::start(&socket);
+    for (named, why) in [
+        (json!(7), "has to be text"),
+        (json!([path]), "has to be text"),
+        (json!({ "path": path }), "has to be text"),
+        (json!(false), "has to be text"),
+        (json!("workspace"), "absolute path"),
+    ] {
+        let (failed, said) = agent.call("get_workspace", json!({ "workspace": named }));
+        assert!(
+            failed && said.as_str().unwrap().contains(why),
+            "{named}: {said}"
+        );
+    }
 }

@@ -54,6 +54,18 @@ import { commonName, formatDate, t } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
 const REMEMBERED_FOLDER = "yca.pkiFolder";
+
+let noting = Promise.resolve();
+
+// Remembers the folder that is open, `null` for none: for the next start,
+// and noted outside the window for agents that name none. Each note waits
+// for the one before, so that the last one stands. One that fails leaves
+// none, and an agent is then told that none is open.
+function remember(path: string | null) {
+  if (path === null) localStorage.removeItem(REMEMBERED_FOLDER);
+  else localStorage.setItem(REMEMBERED_FOLDER, path);
+  noting = noting.then(() => api.noteWorkspace(path)).catch(() => {});
+}
 const filters: (Status | "all")[] = ["all", "valid", "expires-soon", "revoked", "expired"];
 
 // What the list can be narrowed down to by group: every certificate, those
@@ -159,7 +171,7 @@ export default function App() {
       meant.current = found.path;
       setPki(found);
       setError(null);
-      localStorage.setItem(REMEMBERED_FOLDER, path);
+      remember(path);
     } catch (reason) {
       if (quietly || meant.current !== path) return;
       meant.current = null;
@@ -211,7 +223,7 @@ export default function App() {
     meant.current = result.path;
     setPki(result);
     setError(null);
-    localStorage.setItem(REMEMBERED_FOLDER, result.path);
+    remember(result.path);
   }, []);
 
   // The same until the new workspace is open.
@@ -281,7 +293,12 @@ export default function App() {
   // and an error about a folder nobody asked to open only alarms.
   useEffect(() => {
     const remembered = localStorage.getItem(REMEMBERED_FOLDER);
-    if (!remembered) return;
+    if (!remembered) {
+      // Nor is one left noted, by a version that noted it, after one that
+      // did not closed it.
+      remember(null);
+      return;
+    }
     meant.current = remembered;
     void api
       .workspaceStamp(remembered)
@@ -291,7 +308,7 @@ export default function App() {
         if (meant.current !== remembered) return;
         if (stamp === null) {
           meant.current = null;
-          localStorage.removeItem(REMEMBERED_FOLDER);
+          remember(null);
         } else void lookAgain(remembered);
       });
   }, [lookAgain]);
@@ -347,7 +364,7 @@ export default function App() {
         // Unless the window is on its way to another folder already.
         if (meant.current !== pkiPath) return;
         meant.current = null;
-        localStorage.removeItem(REMEMBERED_FOLDER);
+        remember(null);
         setPki(null);
         setError(t.workspaceGone(pkiPath));
         return;
@@ -674,7 +691,7 @@ export default function App() {
               // started. It is shown in the same breath in which the
               // question closes, when this is handed on as done.
               meant.current = started.path;
-              localStorage.setItem(REMEMBERED_FOLDER, started.path);
+              remember(started.path);
               setError(null);
               return started;
             },
@@ -963,7 +980,7 @@ export default function App() {
         onTrust={() => setTrusting(true)}
         onClose={() => {
           meant.current = null;
-          localStorage.removeItem(REMEMBERED_FOLDER);
+          remember(null);
           setPki(null);
           setError(null);
         }}

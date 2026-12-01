@@ -6,7 +6,7 @@ What changed in each release, written for the people who use the app. The format
 
 ### Added
 
-- **The issuing CA certificate has a file of its own to upload.** Some devices want the intermediate CA uploaded separately. The workspace folder now also holds the issuing CA certificate as a `.crt` file named after the CA, next to the one of the root CA. A workspace you already have gets the file when you open it in the app. If you replace the issuing CA, the file is replaced as well. A file of your own with that name is left alone. `issuing.pem` stays as it was.
+- **The issuing CA certificate has a file of its own to upload.** Some devices want the intermediate CA uploaded separately. The workspace folder now also holds the issuing CA certificate as a `.crt` file named after the CA, next to the one of the root CA. A workspace you already have gets the file when you open it in the app. If you replace the issuing CA, the file is replaced as well. Anything else that has that name is kept, with “(not from yca)” added to its name. `issuing.pem` stays as it was.
 
 ### Changed
 

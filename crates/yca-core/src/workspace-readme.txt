@@ -28,7 +28,9 @@ What is in here
                           your certificates. The app has the steps, in
                           the menu of the root CA. Upload the one of the
                           issuing CA to a device that wants the
-                          intermediate CA separately.
+                          intermediate CA separately. Anything else that
+                          had the name of that file was kept, with
+                          "(not from yca)" added to its name.
   crl/                    The current revocation list of each CA, once it
                           signed one: the file devices need in order to
                           refuse a revoked certificate.

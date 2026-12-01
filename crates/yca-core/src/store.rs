@@ -958,13 +958,17 @@ impl Store {
     /// The issuing CA certificate as a file to upload to a device that
     /// wants it apart from its own certificate: text (PEM) with the ending
     /// `.crt`, as `intermediate-ca.crt` is, and named after the CA. `None`
-    /// while the workspace has no issuing CA, and where something else
-    /// has that name: it is somebody's own, and it stays.
+    /// while the workspace has no issuing CA.
     ///
-    /// Written when the issuing CA is set, and again here if it is
-    /// missing, or is of an earlier certificate of this CA. That of an
-    /// issuing CA that was replaced is taken away, so that nobody uploads
-    /// it by mistake; its certificate stays in `retired/`.
+    /// Written when the issuing CA is set, and again here if it is missing
+    /// or not what it should be. That of an issuing CA that was replaced
+    /// is taken away, so that nobody uploads it by mistake; its
+    /// certificate stays in `retired/`.
+    ///
+    /// People upload the file by its name, so nothing else keeps that
+    /// name: a device would be given it to trust as the issuing CA. Nor is
+    /// anything lost that somebody put there. It stays, under a name that
+    /// says it is not from here.
     pub fn issuing_for_devices(&self) -> Result<Option<PathBuf>, Error> {
         if self.meta.issuing.is_none() {
             return Ok(None);
@@ -978,20 +982,17 @@ impl Store {
             // Only the very file that was written for that CA: another
             // one under its name is somebody's own.
             let path = self.dir.join(self.issuing_file_for_devices(&old)?);
-            if old != der && read_bytes(&path).ok().as_deref() == Some(encode_pem(&old).as_bytes())
-            {
+            if old != der && read_own_file(&path).as_deref() == Some(encode_pem(&old).as_bytes()) {
                 fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
             }
         }
         let path = self.dir.join(&file);
-        // Nothing at all, not even a link to nowhere.
-        let is_free = fs::symlink_metadata(&path)
-            .is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound);
-        if !is_free {
+        if !is_free(&path) {
             match copy_written_for(&path, &parse(&der)?) {
                 Some(there) if there == der => return Ok(Some(path)),
-                Some(_earlier) => {}
-                None => return Ok(None),
+                // Of an earlier certificate of this CA.
+                Some(_) => {}
+                None => set_aside(&path)?,
             }
         }
         self.write(&file, &encode_pem(&der))?;
@@ -1001,12 +1002,15 @@ impl Store {
     /// What the file of an issuing CA for devices is called. Never as the
     /// root's, which is the one to trust: two CAs with different names can
     /// come to the same file name, and on a disk that takes upper and
-    /// lower case for the same, to the same file.
+    /// lower case for the same, or other spellings, to the same file.
     fn issuing_file_for_devices(&self, certificate_der: &[u8]) -> Result<String, Error> {
         let root_der = self.ca_certificate_der(CaRole::Root)?;
         let root = name_as_file(&parse(&root_der)?, CaRole::Root);
         let name = name_as_file(&parse(certificate_der)?, CaRole::Issuing);
-        Ok(if name.to_lowercase() == root.to_lowercase() {
+        let file_of = |name: &str| self.dir.join(format!("{name}.crt"));
+        let is_roots = name.to_lowercase() == root.to_lowercase()
+            || is_same_file(&file_of(&name), &file_of(&root));
+        Ok(if is_roots {
             format!("{name} (issuing).crt")
         } else {
             format!("{name}.crt")
@@ -2510,12 +2514,53 @@ fn role_name(role: CaRole) -> &'static str {
     }
 }
 
+/// Whether nothing has this name, not even a link to nowhere.
+fn is_free(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// What is in a file that may be one of ours, which a link never is.
+fn read_own_file(path: &Path) -> Option<Vec<u8>> {
+    let is_file = fs::symlink_metadata(path).is_ok_and(|file| file.is_file());
+    is_file.then(|| read_bytes(path).ok()).flatten()
+}
+
+/// Whether two names are of one file. A link is a file of its own.
+fn is_same_file(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let which = |path| fs::symlink_metadata(path).map(|file| (file.dev(), file.ino()));
+    matches!((which(one), which(other)), (Ok(one), Ok(other)) if one == other)
+}
+
+/// Gives what has the name of a `.crt` file of ours a name that says it
+/// is not from here, and that nothing else has.
+fn set_aside(path: &Path) -> Result<(), Error> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    // Not without end: where a name cannot even be asked for, as one that
+    // is too long, none is ever free.
+    let aside = (1..1000)
+        .map(|number| match number {
+            1 => format!("{name} (not from yca).crt"),
+            _ => format!("{name} (not from yca) {number}.crt"),
+        })
+        .map(|name| path.with_file_name(name))
+        .find(|aside| is_free(aside))
+        .ok_or_else(|| {
+            Error::Store(format!(
+                "{} is not from yca, and could not be given another name",
+                path.display()
+            ))
+        })?;
+    fs::rename(path, aside).map_err(|e| io_error(path, e))
+}
+
 /// The certificate in a file, if the file is one that
 /// [`Store::issuing_for_devices`] wrote for this CA: one certificate for
 /// the key of the CA, byte for byte as it is written there. A file with
 /// anything else in it is somebody's own.
 fn copy_written_for(file: &Path, ca: &X509Certificate<'_>) -> Option<Vec<u8>> {
-    let there = read_bytes(file).ok()?;
+    let there = read_own_file(file)?;
     let der = pem::parse(&there).ok()?.into_contents();
     let same_key = parse(&der).ok()?.public_key().raw == ca.public_key().raw;
     (same_key && encode_pem(&der).as_bytes() == there).then_some(der)

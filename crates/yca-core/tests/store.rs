@@ -1360,29 +1360,76 @@ fn a_workspace_from_before_gets_the_file_to_upload_when_asked() {
 }
 
 #[test]
-fn a_file_of_the_owners_is_never_written_over() {
-    // Somebody may have put the issuing CA there for a device already,
-    // as a bundle with the root, or anything else under that name.
-    let mut pki = pki();
-    let dir = pki.store.dir().to_owned();
+fn what_has_the_name_of_the_issuing_ca_is_its_certificate_and_nothing_is_lost() {
+    // People upload the file by its name. Something else under it, such
+    // as a bundle somebody made for a device, the certificate of another
+    // CA, or a link, would be uploaded as the issuing CA. It is kept, and
+    // its name says that it is not from here.
+    let pki = pki();
+    let dir = pki.store.dir();
     let file = dir.join("Test Issuing CA.crt");
-    let bundle = fs::read_to_string(dir.join("issuing.pem")).unwrap()
-        + &fs::read_to_string(dir.join("root.pem")).unwrap();
-    let root = fs::read(dir.join("root.pem")).unwrap();
-    for theirs in [
+    let text = fs::read_to_string(&file).unwrap();
+    let root = fs::read_to_string(dir.join("root.pem")).unwrap();
+    let bundle = format!("{text}{root}");
+    let theirs: [&[u8]; 5] = [
         bundle.as_bytes(),
-        &root,
+        root.as_bytes(),
         pki.issuing.certificate_der(),
         b"my own notes",
         b"",
-    ] {
-        fs::write(&file, theirs).unwrap();
-        let store = Store::open(&dir).unwrap();
-        assert_eq!(store.issuing_for_devices().unwrap(), None);
-        assert_eq!(fs::read(&file).unwrap(), theirs);
+    ];
+    let aside = |number: usize| {
+        dir.join(match number {
+            1 => "Test Issuing CA (not from yca).crt".to_owned(),
+            _ => format!("Test Issuing CA (not from yca) {number}.crt"),
+        })
+    };
+    for (number, contents) in (1..).zip(theirs) {
+        fs::write(&file, contents).unwrap();
+        let store = Store::open(dir).unwrap();
+        assert_eq!(store.issuing_for_devices().unwrap(), Some(file.clone()));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(fs::read(aside(number)).unwrap(), contents);
+    }
+    // None of those before was touched by the ones after.
+    for (number, contents) in (1..).zip(theirs) {
+        assert_eq!(fs::read(aside(number)).unwrap(), contents);
     }
 
-    // Nor for a new issuing CA of the same name, nor through a link.
+    // A link is moved itself, and not what it leads to, if anything.
+    // One to the right certificate may lead to another tomorrow.
+    for (number, leads_to) in [(6, "root.pem"), (7, "nowhere"), (8, "issuing.pem")] {
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(leads_to, &file).unwrap();
+        pki.store.issuing_for_devices().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(!fs::symlink_metadata(&file).unwrap().is_symlink());
+        assert_eq!(
+            fs::read_link(aside(number)).unwrap(),
+            std::path::Path::new(leads_to)
+        );
+    }
+    assert_eq!(fs::read_to_string(dir.join("root.pem")).unwrap(), root);
+    assert_eq!(fs::read_to_string(dir.join("issuing.pem")).unwrap(), text);
+
+    // Nor is a name free that such a link has.
+    fs::write(&file, "my other notes").unwrap();
+    pki.store.issuing_for_devices().unwrap();
+    assert!(fs::symlink_metadata(aside(7)).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(aside(9)).unwrap(), "my other notes");
+
+    // Once all is as it should be, nothing more is moved.
+    let is_missing = |path: &std::path::Path| fs::symlink_metadata(path).is_err();
+    pki.store.issuing_for_devices().unwrap();
+    assert!(is_missing(&aside(10)));
+}
+
+#[test]
+fn a_new_issuing_ca_of_the_same_name_is_not_hidden_by_a_file_of_the_owners() {
+    let mut pki = pki();
+    let dir = pki.store.dir().to_owned();
+    let file = dir.join("Test Issuing CA.crt");
+    let bundle = fs::read_to_string(&file).unwrap() + "my own notes";
     fs::write(&file, &bundle).unwrap();
     let replacement = pki
         .root
@@ -1391,15 +1438,78 @@ fn a_file_of_the_owners_is_never_written_over() {
     pki.store
         .set_issuing(replacement.certificate_der(), 2002)
         .unwrap();
-    assert_eq!(fs::read_to_string(&file).unwrap(), bundle);
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        pem::parse(text).unwrap().contents(),
+        replacement.certificate_der()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("Test Issuing CA (not from yca).crt")).unwrap(),
+        bundle
+    );
+}
 
+#[test]
+fn a_link_is_not_taken_for_the_file_of_a_replaced_issuing_ca() {
+    // It leads to that very certificate, and is somebody's own.
+    let mut pki = pki();
+    let dir = pki.store.dir().to_owned();
+    let file = dir.join("Test Issuing CA.crt");
+    fs::write(
+        dir.join("kept.pem"),
+        fs::read(dir.join("issuing.pem")).unwrap(),
+    )
+    .unwrap();
+    let replacement = pki
+        .root
+        .create_issuing("Second Issuing CA", key(), now())
+        .unwrap();
     fs::remove_file(&file).unwrap();
-    std::os::unix::fs::symlink("somewhere else", &file).unwrap();
-    assert_eq!(pki.store.issuing_for_devices().unwrap(), None);
+    std::os::unix::fs::symlink("kept.pem", &file).unwrap();
+
+    pki.store
+        .set_issuing(replacement.certificate_der(), 2002)
+        .unwrap();
     assert_eq!(
         fs::read_link(&file).unwrap(),
-        std::path::Path::new("somewhere else")
+        std::path::Path::new("kept.pem")
     );
+}
+
+#[test]
+fn a_file_that_cannot_be_given_another_name_stays_and_nobody_waits() {
+    // Every other name for it would be longer than a disk takes.
+    let mut pki = pki();
+    let name = "x".repeat(245);
+    let long = pki.root.create_issuing(&name, key(), now()).unwrap();
+    let file = pki.store.dir().join(format!("{name}.crt"));
+    fs::write(&file, "my own notes").unwrap();
+
+    pki.store.set_issuing(long.certificate_der(), 2002).unwrap();
+    assert!(pki.store.issuing_for_devices().is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "my own notes");
+}
+
+#[test]
+fn the_roots_file_is_not_moved_out_of_the_way() {
+    // Whatever names a disk takes for the same: where the file of the
+    // issuing CA would be the root's, the root keeps it.
+    let pki = pki();
+    let dir = pki.store.dir();
+    let (root, file) = (
+        dir.join("Test Root CA.crt"),
+        dir.join("Test Issuing CA.crt"),
+    );
+    fs::remove_file(&file).unwrap();
+    fs::hard_link(&root, &file).unwrap();
+
+    assert_eq!(
+        pki.store.issuing_for_devices().unwrap(),
+        Some(dir.join("Test Issuing CA (issuing).crt"))
+    );
+    for of_the_root in [&root, &file] {
+        assert_eq!(fs::read(of_the_root).unwrap(), pki.root.certificate_der());
+    }
 }
 
 #[test]

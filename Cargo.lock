@@ -6494,7 +6494,7 @@ dependencies = [
 
 [[package]]
 name = "yca-app"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "rcgen",
  "serde",
@@ -6512,7 +6512,7 @@ dependencies = [
 
 [[package]]
 name = "yca-cli"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -6528,7 +6528,7 @@ dependencies = [
 
 [[package]]
 name = "yca-core"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "base64 0.23.1",
  "der",

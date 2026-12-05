@@ -58,6 +58,17 @@ const usualFiles: Record<Profile, Files> = {
   "tls-client": "p12",
 };
 
+/** The key a new certificate gets unless another is chosen: ECC, except
+ *  for a VPN gateway. iPhones and iPads with a VPN set up by hand in
+ *  Settings do not connect to a gateway whose certificate has an ECC key,
+ *  and do not say why. */
+const usualKey: Record<Profile, KeyKind> = {
+  "tls-server": "ecdsa",
+  "ipsec-gateway": "rsa",
+  "ipsec-client": "ecdsa",
+  "tls-client": "ecdsa",
+};
+
 const isServer = (profile: Profile) => profile === "tls-server" || profile === "ipsec-gateway";
 
 /**
@@ -97,7 +108,7 @@ export interface Asked {
   names?: string[];
   files?: Files;
   days?: number | null;
-  key?: KeyKind;
+  key?: KeyKind | null;
   p12Compatible?: boolean;
   signWithRoot?: boolean;
   /** The request file of a device that keeps its own key, and what was
@@ -257,9 +268,12 @@ export function SigningDialog({
     // What a program asked for is filled in, for the person to check.
     const asked = task.asked;
     if (!asked) return;
+    // A key that was not asked for is the usual one for the profile.
+    const usual = task.kind === "new" && asked.profile ? usualKey[asked.profile] : null;
     if (task.kind === "new" && asked.profile) {
       setProfile(asked.profile);
       setFiles(asked.files ?? usualFiles[asked.profile]);
+      setKeyKind(asked.key ?? usualKey[asked.profile]);
     }
     if (asked.names && asked.names.length > 0) setNames(asked.names.join(", "));
     if (asked.days !== undefined) {
@@ -281,7 +295,6 @@ export function SigningDialog({
         (signedBy !== null && ends >= Date.parse(signedBy.notAfter));
       setDays(longest ? null : asked.days);
     }
-    if (asked.key) setKeyKind(asked.key);
     setP12Compatible(asked.p12Compatible ?? false);
     setSignWithRoot(asked.signWithRoot ?? false);
     setRequestPath(asked.csrPath ?? null);
@@ -289,7 +302,9 @@ export function SigningDialog({
     if (asked.revokeOld !== undefined) setRevokeOld(asked.revokeOld);
     // Whatever is not as usual is in plain sight, not folded away.
     setShowOptions(
-      (asked.days ?? null) !== null || asked.key === "ecdsa" || asked.p12Compatible === true,
+      (asked.days ?? null) !== null ||
+        (asked.key != null && asked.key !== usual) ||
+        asked.p12Compatible === true,
     );
   }, [open, task]);
 
@@ -370,6 +385,7 @@ export function SigningDialog({
   const needsPassword = task.kind === "new" && files === "p12" && requestPath === null;
   // A key is made here unless the device made its own or keeps the old one.
   const makesKey = task.kind === "new" && requestPath === null;
+  const iphonesRefuse = makesKey && profile === "ipsec-gateway" && keyKind === "ecdsa";
   const passwordsOk = !needsPassword || (password !== "" && password === passwordRepeat);
   // A renewal writes the key again, so out of a .p12 file it takes the
   // file's password; the new file gets the same one.
@@ -417,6 +433,7 @@ export function SigningDialog({
   function chooseKind(chosen: Profile) {
     setProfile(chosen);
     setFiles(usualFiles[chosen]);
+    setKeyKind(usualKey[chosen]);
     setSignWithRoot(false);
     // What can be asked for depends on what the certificate is for.
     setDays(null);
@@ -529,6 +546,8 @@ export function SigningDialog({
             signedBy: role,
             folder: issued.folder,
             files: issued.files.map((file) => file.name),
+            // What the new key is, for the program to know what it got.
+            ...(makesKey ? { profile, key: keyKind } : {}),
           },
         });
       }
@@ -947,6 +966,10 @@ export function SigningDialog({
                 </div>
               )}
             </div>
+            {/* Out of the folded options: it is said whether they show. */}
+            {iphonesRefuse && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">{t.keyKindIphones}</p>
+            )}
 
             <SignerLine
               role={role}

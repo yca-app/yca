@@ -2,6 +2,12 @@
 
 What changed in each release, written for the people who use the app. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.0.6 (not yet released)
+
+### Fixed
+
+- **A certificate for a VPN gateway gets an RSA 2048 key again.** Since 1.0.4 it got an ECC P-256 key unless you chose RSA. iPhones and iPads with a VPN set up by hand in Settings do not connect to a gateway whose certificate has an ECC key, and do not say why; macOS and Windows connect. If you choose ECC P-256 for a VPN gateway, the window says so before you sign. Every other certificate still gets an ECC P-256 key. `yca issue --profile ipsec-gateway` makes an RSA key unless `--algorithm ecdsa` is given, and warns if it is. An agent that names no key gets RSA for a gateway too, and is told about iPhones and iPads if it asks for ECDSA. If iPhones or iPads are to connect to a gateway that got an ECC certificate, issue a new one for it.
+
 ## 1.0.5 (2026-12-01)
 
 ### Added

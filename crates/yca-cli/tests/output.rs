@@ -257,3 +257,31 @@ fn names_from_a_request_are_checked_before_they_are_printed() {
     assert!(said.contains("\\u{001b}"), "{said}");
     assert!(!said.contains("Request for"), "{said}");
 }
+
+#[test]
+fn a_vpn_gateway_with_an_ecdsa_key_is_warned_about_before_anything_is_looked_at() {
+    // The workspace is not there, so nothing gets as far as a YubiKey:
+    // what iPhones make of the key is said before that.
+    let dir = tempfile::tempdir().unwrap();
+    let warned = |profile: &str, key: &[&str]| {
+        let mut arguments = vec![
+            "issue",
+            "--profile",
+            profile,
+            "--name",
+            "vpn.example",
+            "--store",
+            "no-workspace",
+        ];
+        arguments.extend(key);
+        let (ok, said) = yca_in(dir.path(), &arguments);
+        assert!(!ok, "{said}");
+        assert!(said.contains("no-workspace"), "{said}");
+        said.contains("iPhone")
+    };
+    assert!(warned("ipsec-gateway", &["--algorithm", "ecdsa"]));
+    // A gateway gets RSA unless asked otherwise, and anything else ECDSA.
+    assert!(!warned("ipsec-gateway", &[]));
+    assert!(!warned("ipsec-gateway", &["--algorithm", "rsa"]));
+    assert!(!warned("tls-server", &["--algorithm", "ecdsa"]));
+}

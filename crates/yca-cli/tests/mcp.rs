@@ -954,3 +954,113 @@ fn a_workspace_that_is_no_path_is_not_taken_for_none() {
         );
     }
 }
+
+#[test]
+fn an_agent_is_told_what_iphones_make_of_a_vpn_gateway_with_an_ecdsa_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    workspace(&path);
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    open_in_the_app(&socket, &path);
+    let mut agent = Agent::start(&socket);
+    let warned = |said: &Value| {
+        said["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("iPhone"))
+    };
+
+    // The window says the request is up, and later how it ended.
+    let shown = |listener: &UnixListener| {
+        let (mut stream, request) = taken_by_the_window(listener);
+        writeln!(stream, r#"{{"state":"shown"}}"#).unwrap();
+        (stream, request)
+    };
+    let ended = |stream: &mut UnixStream, profile: &str, key: &str| {
+        writeln!(
+            stream,
+            "{}",
+            json!({ "state": "done", "result": { "serial": "ab12", "profile": profile, "key": key } })
+        )
+        .unwrap();
+    };
+    let gateway = |key: Option<&str>| {
+        let mut arguments = json!({ "profile": "ipsec-gateway", "names": ["vpn.home.example"] });
+        if let Some(key) = key {
+            arguments["key"] = json!(key);
+        }
+        arguments
+    };
+
+    // No key named: the window gives a gateway its usual one.
+    let window = std::thread::spawn(move || {
+        let (mut stream, request) = shown(&listener);
+        ended(&mut stream, "ipsec-gateway", "rsa");
+        (listener, request)
+    });
+    let (failed, said) = agent.call("issue_certificate", gateway(None));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done");
+    assert!(!warned(&said), "{said}");
+    let (listener, request) = window.join().unwrap();
+    assert_eq!(request["ask"]["key"], Value::Null);
+
+    // ECDSA asked for: said while the person decides, and not once they
+    // have chosen RSA in the dialog after all.
+    let window = std::thread::spawn(move || {
+        let (stream, request) = shown(&listener);
+        (listener, stream, request)
+    });
+    let (failed, said) = agent.call("issue_certificate", gateway(Some("ecdsa")));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "waiting");
+    assert!(warned(&said), "{said}");
+    let (listener, mut stream, request) = window.join().unwrap();
+    assert_eq!(request["ask"]["key"], "ecdsa");
+    let id = said["request_id"].clone();
+    let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
+    assert!(!failed, "{said}");
+    assert!(warned(&said), "{said}");
+    ended(&mut stream, "ipsec-gateway", "rsa");
+    let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done");
+    assert!(!warned(&said), "{said}");
+
+    // Said of what was issued, whatever was asked for.
+    let window = std::thread::spawn(move || {
+        let (mut stream, _) = shown(&listener);
+        ended(&mut stream, "ipsec-gateway", "ecdsa");
+        let (mut stream, _) = shown(&listener);
+        ended(&mut stream, "tls-server", "ecdsa");
+    });
+    let (failed, said) = agent.call("issue_certificate", gateway(None));
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done");
+    assert!(warned(&said), "{said}");
+    // Anything else takes an ECDSA key.
+    let (failed, said) = agent.call(
+        "issue_certificate",
+        json!({ "profile": "tls-server", "names": ["nas.home.example"], "key": "ecdsa" }),
+    );
+    assert!(!failed, "{said}");
+    assert_eq!(said["state"], "done");
+    assert!(!warned(&said), "{said}");
+    window.join().unwrap();
+
+    // The agent can know it before it asks.
+    let listed = agent.ask("tools/list", json!({}));
+    let issue = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "issue_certificate")
+        .unwrap();
+    let key = issue["inputSchema"]["properties"]["key"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        key.contains("ipsec-gateway") && key.contains("iPhone"),
+        "{key}"
+    );
+}

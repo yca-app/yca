@@ -700,6 +700,8 @@ export const t = {
   keyKindChoice: { rsa: "RSA 2048", ecdsa: "ECC P-256" },
   keyKindHint:
     "RSA works with every device. ECC is smaller and faster, but some older devices cannot use it.",
+  keyKindIphones:
+    "iOS devices cannot connect to a VPN gateway with an ECC key, at least on iOS 17.2. RSA works.",
   p12Compatible: "Make the file for an older system",
   p12CompatibleHint:
     "Uses older, weaker encryption. Only for a device that refuses the file otherwise.",

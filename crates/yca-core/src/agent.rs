@@ -190,8 +190,9 @@ pub enum Ask {
         files: ExportForm,
         #[serde(default)]
         days: Option<u32>,
+        /// None is the usual key for the profile, which the window fills in.
         #[serde(default)]
-        key: KeyKind,
+        key: Option<KeyKind>,
         #[serde(default)]
         p12_compatible: bool,
         #[serde(default)]
@@ -255,12 +256,36 @@ pub enum Ask {
 }
 
 /// The kind of key a new certificate gets.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeyKind {
+    /// RSA 2048.
     Rsa,
-    #[default]
+    /// ECDSA P-256.
     Ecdsa,
+}
+
+impl KeyKind {
+    /// The key a new certificate gets unless another one is asked for:
+    /// ECDSA P-256, which is stronger and smaller than RSA 2048, except
+    /// for an IPsec gateway, which gets RSA 2048 because iPhones and iPads
+    /// may not accept anything else from it.
+    pub fn usual_for(profile: LeafProfile) -> KeyKind {
+        match profile {
+            LeafProfile::IpsecGateway => KeyKind::Rsa,
+            LeafProfile::TlsServer | LeafProfile::TlsClient | LeafProfile::IpsecClient => {
+                KeyKind::Ecdsa
+            }
+        }
+    }
+
+    /// Whether iPhones and iPads with a VPN set up by hand in Settings
+    /// refuse a certificate with this key. They do not connect to an
+    /// IPsec gateway (IKEv2) that shows them one with an ECDSA key, and
+    /// give no reason; macOS and Windows connect.
+    pub fn refused_by_iphones(self, profile: LeafProfile) -> bool {
+        self == KeyKind::Ecdsa && profile == LeafProfile::IpsecGateway
+    }
 }
 
 /// What the app says to a request: first where it stands, later how it
@@ -471,6 +496,21 @@ mod tests {
     }
 
     #[test]
+    fn a_vpn_gateway_gets_an_rsa_key_unless_another_is_asked_for() {
+        assert_eq!(KeyKind::usual_for(LeafProfile::IpsecGateway), KeyKind::Rsa);
+        for profile in [
+            LeafProfile::TlsServer,
+            LeafProfile::TlsClient,
+            LeafProfile::IpsecClient,
+        ] {
+            assert_eq!(KeyKind::usual_for(profile), KeyKind::Ecdsa);
+            assert!(!KeyKind::Ecdsa.refused_by_iphones(profile));
+        }
+        assert!(KeyKind::Ecdsa.refused_by_iphones(LeafProfile::IpsecGateway));
+        assert!(!KeyKind::Rsa.refused_by_iphones(LeafProfile::IpsecGateway));
+    }
+
+    #[test]
     fn a_request_reads_the_way_the_window_spells_it() {
         let request: Request = serde_json::from_str(
             r#"{"id":"7","from":"Claude Code","workspace":"/w",
@@ -485,7 +525,7 @@ mod tests {
                 names: vec!["nas.home.example".to_owned()],
                 files: ExportForm::Pkcs12,
                 days: None,
-                key: KeyKind::Ecdsa,
+                key: None,
                 p12_compatible: true,
                 sign_with_root: false,
                 group: Some("Office".to_owned()),
@@ -495,6 +535,26 @@ mod tests {
         assert_eq!(back["ask"]["kind"], "issue");
         assert_eq!(back["ask"]["signWithRoot"], false);
         assert_eq!(back["ask"]["files"], "p12");
+        // A key that was not named is the usual one for what the
+        // certificate is for, and the window decides which that is.
+        assert_eq!(back["ask"]["key"], serde_json::Value::Null);
+        assert_eq!(
+            serde_json::from_value::<Ask>(serde_json::json!({
+                "kind": "issue", "profile": "ipsec-gateway", "names": ["vpn.example"],
+                "key": "ecdsa",
+            }))
+            .unwrap(),
+            Ask::Issue {
+                profile: LeafProfile::IpsecGateway,
+                names: vec!["vpn.example".to_owned()],
+                files: ExportForm::default(),
+                days: None,
+                key: Some(KeyKind::Ecdsa),
+                p12_compatible: false,
+                sign_with_root: false,
+                group: None,
+            }
+        );
         assert_eq!(
             serde_json::to_value(Ask::SignList { role: CaRole::Root }).unwrap(),
             serde_json::json!({ "kind": "sign-list", "role": "root" })

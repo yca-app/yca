@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use time::{Duration, OffsetDateTime};
+use yca_core::agent::KeyKind;
 use yca_core::device::{self, CaRole, Device};
 use yca_core::view;
 use yca_core::{
@@ -149,9 +150,11 @@ enum Command {
         #[command(flatten)]
         export: ExportArgs,
 
-        /// Key type of the new certificate.
-        #[arg(long, value_enum, default_value_t = Algorithm::Ecdsa)]
-        algorithm: Algorithm,
+        /// Key type of the new certificate. Without it, an IPsec gateway
+        /// gets RSA 2048, which iPhones and iPads with a VPN set up by hand
+        /// need, and anything else gets ECDSA P-256.
+        #[arg(long, value_enum)]
+        algorithm: Option<Algorithm>,
     },
 
     /// Start a workspace folder from the CAs on the connected YubiKeys, or add
@@ -636,7 +639,7 @@ enum CaKey {
     P256,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Algorithm {
     /// RSA 2048 with SHA-256
     Rsa,
@@ -645,6 +648,21 @@ enum Algorithm {
 }
 
 impl Algorithm {
+    /// The key that was asked for, or the usual one for the profile.
+    fn or_usual_for(asked: Option<Self>, profile: LeafProfile) -> Self {
+        asked.unwrap_or(match KeyKind::usual_for(profile) {
+            KeyKind::Rsa => Algorithm::Rsa,
+            KeyKind::Ecdsa => Algorithm::Ecdsa,
+        })
+    }
+
+    fn kind(self) -> KeyKind {
+        match self {
+            Algorithm::Rsa => KeyKind::Rsa,
+            Algorithm::Ecdsa => KeyKind::Ecdsa,
+        }
+    }
+
     fn generate(self) -> Result<KeyPair> {
         let key = match self {
             Algorithm::Rsa => KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048),
@@ -976,11 +994,20 @@ fn issue(
     store: Option<&Path>,
     group: Option<&str>,
     export_args: &ExportArgs,
-    algorithm: Algorithm,
+    algorithm: Option<Algorithm>,
 ) -> Result<()> {
     let mut request = profile.request(names)?;
     if let Some(days) = days {
         request = request.valid_for(Duration::days(days.into()))?;
+    }
+    let algorithm = Algorithm::or_usual_for(algorithm, request.profile());
+    // Said before anything is asked for, so that there is time to stop.
+    if algorithm.kind().refused_by_iphones(request.profile()) {
+        eprintln!(
+            "Warning: iPhones and iPads with a VPN set up by hand in Settings do not connect to \
+             a gateway whose certificate has an ECDSA key. If they are to connect, use \
+             --algorithm rsa."
+        );
     }
     let mut store = store.map(Store::open).transpose()?;
     let role = signing_role(root, store.as_ref());
@@ -2761,6 +2788,21 @@ fn write_new(path: &Path, contents: &[u8], private: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vpn_gateway_gets_an_rsa_key_unless_another_is_asked_for() {
+        let gateway = LeafProfile::IpsecGateway;
+        assert!(Algorithm::or_usual_for(None, gateway) == Algorithm::Rsa);
+        assert!(Algorithm::or_usual_for(Some(Algorithm::Ecdsa), gateway) == Algorithm::Ecdsa);
+        for profile in [
+            LeafProfile::TlsServer,
+            LeafProfile::TlsClient,
+            LeafProfile::IpsecClient,
+        ] {
+            assert!(Algorithm::or_usual_for(None, profile) == Algorithm::Ecdsa);
+            assert!(Algorithm::or_usual_for(Some(Algorithm::Rsa), profile) == Algorithm::Rsa);
+        }
+    }
 
     #[test]
     fn a_new_issuing_ca_for_a_workspace_is_written_nowhere_else() {

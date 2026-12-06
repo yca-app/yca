@@ -58,16 +58,16 @@ const usualFiles: Record<Profile, Files> = {
   "tls-client": "p12",
 };
 
-/** The key a new certificate gets unless another is chosen: ECC, except
- *  for a VPN gateway. iPhones and iPads with a VPN set up by hand in
- *  Settings do not connect to a gateway whose certificate has an ECC key,
- *  and do not say why. */
-const usualKey: Record<Profile, KeyKind> = {
-  "tls-server": "ecdsa",
-  "ipsec-gateway": "rsa",
-  "ipsec-client": "ecdsa",
-  "tls-client": "ecdsa",
-};
+/** The key a new certificate gets unless another is chosen. Most devices
+ *  take RSA 3072; RSA 2048 is for those that refuse it, and ECC for those
+ *  known to take it. */
+const usualKey: KeyKind = "rsa-3072";
+
+/** iPhones and iPads with a VPN set up by hand in Settings, and Android's
+ *  built-in VPN client, do not connect with a VPN certificate that has an
+ *  ECC key, and do not say why. */
+const phonesRefuse = (profile: Profile, key: KeyKind) =>
+  key === "ecdsa-p384" && (profile === "ipsec-gateway" || profile === "ipsec-client");
 
 const isServer = (profile: Profile) => profile === "tls-server" || profile === "ipsec-gateway";
 
@@ -82,7 +82,7 @@ const validityChoices = (profile: Profile, asked: number | null = null): (number
   // as one more choice, so that what will be signed is in plain sight.
   return asked === null || usual.includes(asked) ? usual : [...usual, asked];
 };
-const keyKinds: KeyKind[] = ["rsa", "ecdsa"];
+const keyKinds: KeyKind[] = ["rsa-2048", "rsa-3072", "ecdsa-p384"];
 
 type Step = "kind" | "details" | "pin" | "signing" | "done";
 
@@ -225,7 +225,7 @@ export function SigningDialog({
   // The choices most people leave as they are, and whether they show.
   const [showOptions, setShowOptions] = useState(false);
   const [days, setDays] = useState<number | null>(null);
-  const [keyKind, setKeyKind] = useState<KeyKind>("ecdsa");
+  const [keyKind, setKeyKind] = useState<KeyKind>(usualKey);
   const [p12Compatible, setP12Compatible] = useState(false);
   // The group a new certificate is sorted into; none unless one is named.
   const [group, setGroup] = useState<string | null>(null);
@@ -254,7 +254,7 @@ export function SigningDialog({
     setRevokeOld(true);
     setShowOptions(false);
     setDays(null);
-    setKeyKind("ecdsa");
+    setKeyKind(usualKey);
     setP12Compatible(false);
     setGroup(task.kind === "new" ? (task.group ?? null) : null);
     setRequestPath(null);
@@ -268,13 +268,12 @@ export function SigningDialog({
     // What a program asked for is filled in, for the person to check.
     const asked = task.asked;
     if (!asked) return;
-    // A key that was not asked for is the usual one for the profile.
-    const usual = task.kind === "new" && asked.profile ? usualKey[asked.profile] : null;
     if (task.kind === "new" && asked.profile) {
       setProfile(asked.profile);
       setFiles(asked.files ?? usualFiles[asked.profile]);
-      setKeyKind(asked.key ?? usualKey[asked.profile]);
     }
+    // A key that was not asked for is the usual one.
+    setKeyKind(asked.key ?? usualKey);
     if (asked.names && asked.names.length > 0) setNames(asked.names.join(", "));
     if (asked.days !== undefined) {
       // A length that cannot be had is shown as what it gives: a web
@@ -303,7 +302,7 @@ export function SigningDialog({
     // Whatever is not as usual is in plain sight, not folded away.
     setShowOptions(
       (asked.days ?? null) !== null ||
-        (asked.key != null && asked.key !== usual) ||
+        (asked.key != null && asked.key !== usualKey) ||
         asked.p12Compatible === true,
     );
   }, [open, task]);
@@ -385,7 +384,7 @@ export function SigningDialog({
   const needsPassword = task.kind === "new" && files === "p12" && requestPath === null;
   // A key is made here unless the device made its own or keeps the old one.
   const makesKey = task.kind === "new" && requestPath === null;
-  const iphonesRefuse = makesKey && profile === "ipsec-gateway" && keyKind === "ecdsa";
+  const refusedByPhones = makesKey && phonesRefuse(profile, keyKind);
   const passwordsOk = !needsPassword || (password !== "" && password === passwordRepeat);
   // A renewal writes the key again, so out of a .p12 file it takes the
   // file's password; the new file gets the same one.
@@ -433,7 +432,7 @@ export function SigningDialog({
   function chooseKind(chosen: Profile) {
     setProfile(chosen);
     setFiles(usualFiles[chosen]);
-    setKeyKind(usualKey[chosen]);
+    setKeyKind(usualKey);
     setSignWithRoot(false);
     // What can be asked for depends on what the certificate is for.
     setDays(null);
@@ -967,8 +966,8 @@ export function SigningDialog({
               )}
             </div>
             {/* Out of the folded options: it is said whether they show. */}
-            {iphonesRefuse && (
-              <p className="text-xs text-amber-700 dark:text-amber-400">{t.keyKindIphones}</p>
+            {refusedByPhones && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">{t.keyKindPhones}</p>
             )}
 
             <SignerLine

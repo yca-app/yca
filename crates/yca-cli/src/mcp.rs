@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use yca_core::agent::{self, Ask, Desk, KeyKind, Reply, Request};
+use yca_core::agent::{self, Ask, Desk, Reply, Request};
 use yca_core::device;
-use yca_core::{ExportForm, LeafProfile, P12Encryption, Repack, Store, view};
+use yca_core::{ExportForm, KeyKind, LeafProfile, P12Encryption, Repack, Store, view};
 
 /// The revisions of the protocol this server speaks, newest first.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -422,14 +422,14 @@ impl Server {
             ask,
         };
         let desk = reach_the_app(&request)?;
-        // What iPhones make of the key asked for is said while the person
+        // What phones make of the key asked for is said while the person
         // decides. They can choose another key in the dialog.
         let warning = match request.ask {
             Ask::Issue {
                 profile,
                 key: Some(key),
                 ..
-            } if key.refused_by_iphones(profile) => Some(ECDSA_GATEWAY_ASKED),
+            } if key.refused_by_phones(profile) => Some(ECDSA_VPN_ASKED),
             _ => None,
         };
         // A workspace that is yet to be started is none to go on with.
@@ -541,8 +541,8 @@ impl Handed {
     /// The same of one the person did.
     fn done(&self, result: Value) -> Value {
         let mut told = json!({ "state": "done", "result": result });
-        if refused_by_iphones(&told["result"]) {
-            told["warning"] = json!(ECDSA_GATEWAY_ISSUED);
+        if refused_by_phones(&told["result"]) {
+            told["warning"] = json!(ECDSA_VPN_ISSUED);
         }
         self.answer(told)
     }
@@ -557,25 +557,26 @@ impl Handed {
     }
 }
 
-/// Said of a request for an IPsec gateway with an ECDSA key. Agents may
+/// Said of a request for a VPN certificate with an ECDSA key. Agents may
 /// not know it from anywhere else.
-const ECDSA_GATEWAY_ASKED: &str = "You asked for an ECDSA key for an IPsec gateway. iPhones and \
-iPads with a VPN set up by hand in Settings do not connect to a gateway whose certificate has an \
-ECDSA key, and do not say why; macOS and Windows connect. If iPhones or iPads are to connect, \
-tell the person to choose RSA 2048 under Options in the dialog.";
+const ECDSA_VPN_ASKED: &str = "You asked for an ECDSA key for an IPsec certificate. iPhones and \
+iPads with a VPN set up by hand in Settings, and Android's built-in VPN client, do not connect \
+with a certificate that has an ECDSA key, and do not say why; Windows and macOS connect. If \
+iPhones, iPads or Android phones are to connect, tell the person to choose RSA 3072 under Options \
+in the dialog.";
 
-/// Said of a certificate for an IPsec gateway that has an ECDSA key.
-const ECDSA_GATEWAY_ISSUED: &str = "This gateway's certificate has an ECDSA key. iPhones and \
-iPads with a VPN set up by hand in Settings do not connect to the gateway with it, and do not say \
-why; macOS and Windows connect. If iPhones or iPads are to connect, tell the person, and issue \
-another certificate with key rsa.";
+/// Said of a VPN certificate that has an ECDSA key.
+const ECDSA_VPN_ISSUED: &str = "This certificate has an ECDSA key. iPhones and iPads with a VPN \
+set up by hand in Settings, and Android's built-in VPN client, do not connect with it, and do not \
+say why; Windows and macOS connect. If iPhones, iPads or Android phones are to connect, tell the \
+person, and issue another certificate with key rsa-3072.";
 
-/// Whether the window issued a certificate that iPhones refuse, as far as
+/// Whether the window issued a certificate that phones refuse, as far as
 /// it says what it issued.
-fn refused_by_iphones(result: &Value) -> bool {
+fn refused_by_phones(result: &Value) -> bool {
     let profile = serde_json::from_value::<LeafProfile>(result["profile"].clone());
     let key = serde_json::from_value::<KeyKind>(result["key"].clone());
-    matches!((profile, key), (Ok(profile), Ok(key)) if key.refused_by_iphones(profile))
+    matches!((profile, key), (Ok(profile), Ok(key)) if key.refused_by_phones(profile))
 }
 
 /// What the window has said of a request so far.
@@ -999,7 +1000,7 @@ fn tools() -> Value {
                 "names": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Host names or IP addresses for a server or gateway; one name or e-mail address for a client. The first is the main name." },
                 "files": files_with_key,
                 "days": days,
-                "key": { "type": "string", "enum": ["rsa", "ecdsa"], "description": "The default is RSA 2048 for ipsec-gateway and ECDSA P-256 for everything else. iPhones and iPads with a VPN set up by hand in Settings do not connect to a gateway whose certificate has an ECDSA key; macOS and Windows do. ECDSA P-256 is stronger and smaller than RSA 2048, but some older devices, such as switches and printers, can use only RSA 2048." },
+                "key": { "type": "string", "enum": ["rsa-3072", "rsa-2048", "ecdsa-p384"], "description": "RSA 3072 is the default, and most devices take it. RSA 2048 is for an older device that refuses a larger key, such as some printers, server management cards and UPS network cards. ECDSA P-384 is smaller and faster, but many devices cannot use it. For ipsec-gateway and ipsec-client, iPhones and iPads with a VPN set up by hand in Settings, and Android's built-in VPN client, do not connect with an ECDSA key; Windows and macOS do." },
                 "p12_compatible": { "type": "boolean", "description": "For files p12: encrypt the .p12 the way older systems need it." },
                 "sign_with_root": with_root,
                 "group": group,

@@ -73,3 +73,16 @@ fn help_and_the_version_come_as_text_also_with_json() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Usage:"));
 }
+
+#[test]
+fn a_new_ca_gets_no_p256_key() {
+    // Refused as the arguments are read, before any YubiKey is looked at.
+    for command in ["init-root", "init-issuing"] {
+        let output = yca(&[
+            command, "--name", "Test CA", "--device", "1", "--key", "p256",
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("p256") && said.contains("p384"), "{said}");
+    }
+}

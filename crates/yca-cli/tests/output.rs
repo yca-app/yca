@@ -279,9 +279,60 @@ fn a_vpn_gateway_with_an_ecdsa_key_is_warned_about_before_anything_is_looked_at(
         assert!(said.contains("no-workspace"), "{said}");
         said.contains("iPhone")
     };
-    assert!(warned("ipsec-gateway", &["--algorithm", "ecdsa"]));
-    // A gateway gets RSA unless asked otherwise, and anything else ECDSA.
-    assert!(!warned("ipsec-gateway", &[]));
-    assert!(!warned("ipsec-gateway", &["--algorithm", "rsa"]));
-    assert!(!warned("tls-server", &["--algorithm", "ecdsa"]));
+    for profile in ["ipsec-gateway", "ipsec-client"] {
+        assert!(warned(profile, &["--algorithm", "ecdsa-p384"]));
+        // As it was called before 1.0.6.
+        assert!(warned(profile, &["--algorithm", "ecdsa"]));
+        // RSA 3072 unless asked otherwise.
+        assert!(!warned(profile, &[]));
+        assert!(!warned(profile, &["--algorithm", "rsa-2048"]));
+    }
+    assert!(!warned("tls-server", &["--algorithm", "ecdsa-p384"]));
+}
+
+/// The kind and size of the public key of a certificate.
+fn key_of(der: &[u8]) -> (&'static str, usize) {
+    use x509_parser::prelude::FromDer;
+    use x509_parser::public_key::PublicKey;
+    let (_, certificate) = x509_parser::certificate::X509Certificate::from_der(der).unwrap();
+    match certificate.public_key().parsed().unwrap() {
+        PublicKey::RSA(rsa) => ("RSA", rsa.key_size()),
+        PublicKey::EC(point) => ("EC", point.key_size()),
+        _ => ("other", 0),
+    }
+}
+
+#[test]
+fn a_new_certificate_gets_rsa_3072_under_a_p384_ca_unless_another_key_is_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    for (n, (algorithm, expected)) in [
+        (None, ("RSA", 3072)),
+        (Some("rsa-3072"), ("RSA", 3072)),
+        (Some("rsa-2048"), ("RSA", 2048)),
+        (Some("rsa"), ("RSA", 2048)),
+        (Some("ecdsa-p384"), ("EC", 384)),
+        (Some("ecdsa"), ("EC", 384)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = format!("out{n}");
+        let mut arguments = vec!["demo", "--host", "nas.example", "--out", &out];
+        if let Some(algorithm) = algorithm {
+            arguments.extend(["--algorithm", algorithm]);
+        }
+        let (ok, said) = yca_in(dir.path(), &arguments);
+        assert!(ok, "{said}");
+        let chain = pem::parse_many(fs::read(dir.path().join(&out).join("fullchain.crt")).unwrap())
+            .unwrap();
+        assert_eq!(key_of(chain[0].contents()), expected, "{algorithm:?}");
+        // The issuing CA has the key a CA on a YubiKey has.
+        assert_eq!(key_of(chain[1].contents()), ("EC", 384), "{algorithm:?}");
+    }
+    // P-256 is made no more.
+    let (ok, said) = yca_in(
+        dir.path(),
+        &["demo", "--host", "nas.example", "--algorithm", "ecdsa-p256"],
+    );
+    assert!(!ok, "{said}");
 }

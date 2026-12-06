@@ -8,8 +8,7 @@ use time::{Duration, OffsetDateTime};
 use yca_core::device::{self, CaRole};
 use yca_core::{
     Authority, CertificateFolder, Error, ExportFile, ExportForm, ExportSource, IssuedCertificate,
-    KeyPair, LeafProfile, LeafRequest, P12Encryption, P12Options, PKCS_ECDSA_P256_SHA256,
-    PKCS_RSA_SHA256, RsaKeySize, Store, YubiKeySigner,
+    KeyKind, LeafProfile, LeafRequest, P12Encryption, P12Options, Store, YubiKeySigner,
 };
 use zeroize::Zeroizing;
 
@@ -36,7 +35,8 @@ pub struct IssueRequest {
     /// Expire after this many days instead of as late as possible.
     #[serde(default)]
     days: Option<u32>,
-    /// The kind of key the certificate gets.
+    /// The kind of key the certificate gets: RSA 3072 unless another
+    /// is chosen.
     #[serde(default)]
     key: KeyKind,
     /// Encrypt the `.p12` file the way older systems need it.
@@ -50,17 +50,6 @@ pub struct IssueRequest {
     /// another CA by now.
     ca: String,
     pin: String,
-}
-
-/// The kind of private key made for a new certificate.
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "kebab-case")]
-enum KeyKind {
-    /// RSA 2048: for an older device that can use no other key.
-    Rsa,
-    /// ECC P-256: stronger and smaller, and what current devices take.
-    #[default]
-    Ecdsa,
 }
 
 /// A request that expires after `days`, if a number of days was asked
@@ -238,13 +227,7 @@ fn issue(app: &AppHandle, request: IssueRequest) -> Result<Issued, Failure> {
 
     let authority = open_ca(app, &store, role, &request.ca, pin)?;
     // The new private key, wiped when it goes.
-    let key = Zeroizing::new(
-        match request.key {
-            KeyKind::Rsa => KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048),
-            KeyKind::Ecdsa => KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256),
-        }
-        .map_err(other)?,
-    );
+    let key = Zeroizing::new(request.key.generate().map_err(other)?);
     let now = OffsetDateTime::now_utc();
     let issued = sign(&authority, |ca| ca.issue(&leaf_request, &*key, now))?;
 
@@ -439,13 +422,14 @@ mod tests {
     fn options_the_window_leaves_alone_are_the_usual_ones() {
         let usual = asked(json!({}));
         assert_eq!(usual.days, None);
-        assert!(usual.key == KeyKind::Ecdsa);
+        assert!(usual.key == KeyKind::Rsa3072);
         assert!(!usual.p12_compatible);
 
-        let chosen = asked(json!({ "days": 365, "key": "rsa", "p12Compatible": true }));
+        let chosen = asked(json!({ "days": 365, "key": "ecdsa-p384", "p12Compatible": true }));
         assert_eq!(chosen.days, Some(365));
-        assert!(chosen.key == KeyKind::Rsa);
+        assert!(chosen.key == KeyKind::EcdsaP384);
         assert!(chosen.p12_compatible);
+        assert!(asked(json!({ "key": "rsa-2048" })).key == KeyKind::Rsa2048);
     }
 
     #[test]

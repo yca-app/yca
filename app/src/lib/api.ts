@@ -194,7 +194,7 @@ export interface Pki {
  */
 export type Files = "fullchain" | "separate" | "p12";
 /** The kind of private key a new certificate gets. */
-export type KeyKind = "rsa" | "ecdsa";
+export type KeyKind = "rsa-2048" | "rsa-3072" | "ecdsa-p384";
 
 export interface IssueRequest {
   pkiPath: string;
@@ -1164,7 +1164,7 @@ const sample = {
         names: ["camera.home.example", "192.168.1.40"],
         files: "separate",
         days: 180,
-        key: "ecdsa",
+        key: "ecdsa-p384",
         p12Compatible: false,
         signWithRoot: false,
         group: "Network",
@@ -1177,19 +1177,19 @@ const sample = {
         names: ["laptop"],
         files: "fullchain",
         days: 500,
-        key: "rsa",
+        key: "rsa-2048",
         p12Compatible: false,
         signWithRoot: false,
         group: null,
       },
-      // A key iPhones do not take from a gateway.
+      // A key iPhones and Android phones do not take from a gateway.
       gateway: {
         kind: "issue",
         profile: "ipsec-gateway",
         names: ["vpn.home.example"],
         files: "separate",
         days: null,
-        key: "ecdsa",
+        key: "ecdsa-p384",
         p12Compatible: false,
         signWithRoot: false,
         group: null,

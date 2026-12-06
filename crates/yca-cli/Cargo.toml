@@ -25,3 +25,5 @@ serde_json.workspace = true
 tempfile.workspace = true
 # For a device's request (CSR) with what a device may put in it.
 rcgen.workspace = true
+# For reading the keys of the certificates the command wrote.
+x509-parser.workspace = true

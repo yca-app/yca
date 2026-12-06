@@ -22,9 +22,8 @@ use crate::{Authority, Error, SigningKey, Turn, YubiKeySigner, issuing_ca_fits};
 /// Key type for a new CA key generated inside a YubiKey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CaKeyType {
-    /// NIST P-256.
-    EccP256,
-    /// NIST P-384.
+    /// NIST P-384. P-256 is made no more: since December 2026 the NSA and
+    /// Chrome advise against it for CAs.
     #[default]
     EccP384,
 }
@@ -203,7 +202,6 @@ fn new_ca_key(serial: u32, pin: &str, ca: &NewCa<'_>) -> Result<YubiKeySigner, E
 
     // Point of no return: this replaces any key already in the slot.
     let algorithm = match ca.key_type {
-        CaKeyType::EccP256 => AlgorithmId::EccP256,
         CaKeyType::EccP384 => AlgorithmId::EccP384,
     };
     let before = public_key_in_slot(&mut yubikey);

@@ -5,8 +5,8 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use rcgen::{
-    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyUsagePurpose,
-    SanType,
+    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, RsaKeySize, SanType,
 };
 use time::Duration;
 
@@ -18,6 +18,53 @@ const EKU_IPSEC_IKE: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 3, 17];
 /// Apple platforms reject TLS server certificates valid for more than 825
 /// days, even when they chain to a privately installed root.
 const TLS_SERVER_MAX_DAYS: i64 = 825;
+
+/// The kind of key a new certificate gets. A renewed certificate keeps the
+/// key it has.
+///
+/// ECDSA P-256 is no longer made: since December 2026 the NSA and Chrome
+/// advise P-384 or RSA of at least 3072 bits instead, and 256-bit curves are
+/// suspected to be weaker than was thought. No device was found that takes
+/// P-256 but neither P-384 nor RSA 2048.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum KeyKind {
+    /// RSA 2048: for an older device that refuses a larger key, such as
+    /// some printers, server management cards and UPS network cards.
+    #[serde(rename = "rsa-2048", alias = "rsa")]
+    Rsa2048,
+    /// RSA 3072: what most devices take, and as strong as is advised now.
+    #[default]
+    #[serde(rename = "rsa-3072")]
+    Rsa3072,
+    /// ECDSA P-384: smaller and faster, but many devices cannot use it.
+    /// Before 1.0.6 "ecdsa" was P-256; it now means this.
+    #[serde(rename = "ecdsa-p384", alias = "ecdsa")]
+    EcdsaP384,
+}
+
+impl KeyKind {
+    /// Makes a new key of this kind.
+    pub fn generate(self) -> Result<KeyPair, Error> {
+        Ok(match self {
+            KeyKind::Rsa2048 => KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048)?,
+            KeyKind::Rsa3072 => KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_3072)?,
+            KeyKind::EcdsaP384 => KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384)?,
+        })
+    }
+
+    /// Whether iPhones, iPads and Android phones refuse a VPN certificate
+    /// with this key. With a VPN set up by hand in Settings, iOS does not
+    /// connect to an IPsec gateway (IKEv2) whose certificate has an ECDSA
+    /// key, and gives no reason; Android's built-in client verifies and
+    /// makes RSA signatures only. Windows and macOS connect.
+    pub fn refused_by_phones(self, profile: LeafProfile) -> bool {
+        self == KeyKind::EcdsaP384
+            && matches!(
+                profile,
+                LeafProfile::IpsecGateway | LeafProfile::IpsecClient
+            )
+    }
+}
 
 /// What an end-entity certificate is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -373,4 +420,75 @@ fn ia5(value: &str) -> Result<rcgen::string::Ia5String, Error> {
             "'{value}' contains characters that are not allowed in a certificate name"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rcgen::PublicKeyData;
+    use x509_parser::prelude::FromDer;
+    use x509_parser::public_key::PublicKey;
+    use x509_parser::x509::SubjectPublicKeyInfo;
+
+    use super::*;
+
+    #[test]
+    fn a_new_certificate_gets_rsa_3072_unless_another_key_is_chosen() {
+        assert_eq!(KeyKind::default(), KeyKind::Rsa3072);
+        for (kind, spelled) in [
+            (KeyKind::Rsa2048, "rsa-2048"),
+            (KeyKind::Rsa3072, "rsa-3072"),
+            (KeyKind::EcdsaP384, "ecdsa-p384"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), spelled);
+            assert_eq!(
+                serde_json::from_value::<KeyKind>(spelled.into()).unwrap(),
+                kind
+            );
+        }
+        // What the names meant before P-256 went: RSA is 2048 bits, as it
+        // always was, and ECDSA is now P-384.
+        assert_eq!(
+            serde_json::from_value::<KeyKind>("rsa".into()).unwrap(),
+            KeyKind::Rsa2048
+        );
+        assert_eq!(
+            serde_json::from_value::<KeyKind>("ecdsa".into()).unwrap(),
+            KeyKind::EcdsaP384
+        );
+        assert!(serde_json::from_value::<KeyKind>("ecdsa-p256".into()).is_err());
+    }
+
+    #[test]
+    fn each_kind_of_key_is_made_as_it_says() {
+        let bits = |key: &rcgen::KeyPair| {
+            let der = key.subject_public_key_info();
+            let (_, info) = SubjectPublicKeyInfo::from_der(&der).unwrap();
+            match info.parsed().unwrap() {
+                PublicKey::RSA(rsa) => rsa.key_size(),
+                PublicKey::EC(point) => point.key_size(),
+                _ => 0,
+            }
+        };
+        let rsa = KeyKind::Rsa2048.generate().unwrap();
+        assert!(rsa.algorithm() == &PKCS_RSA_SHA256);
+        assert_eq!(bits(&rsa), 2048);
+        let rsa = KeyKind::Rsa3072.generate().unwrap();
+        assert!(rsa.algorithm() == &PKCS_RSA_SHA256);
+        assert_eq!(bits(&rsa), 3072);
+        let ecdsa = KeyKind::EcdsaP384.generate().unwrap();
+        assert!(ecdsa.algorithm() == &PKCS_ECDSA_P384_SHA384);
+        assert_eq!(bits(&ecdsa), 384);
+    }
+
+    #[test]
+    fn phones_refuse_an_ecdsa_key_for_a_vpn_and_only_there() {
+        for profile in [LeafProfile::IpsecGateway, LeafProfile::IpsecClient] {
+            assert!(KeyKind::EcdsaP384.refused_by_phones(profile));
+            assert!(!KeyKind::Rsa2048.refused_by_phones(profile));
+            assert!(!KeyKind::Rsa3072.refused_by_phones(profile));
+        }
+        for profile in [LeafProfile::TlsServer, LeafProfile::TlsClient] {
+            assert!(!KeyKind::EcdsaP384.refused_by_phones(profile));
+        }
+    }
 }

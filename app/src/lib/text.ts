@@ -697,11 +697,11 @@ export const t = {
   validityHintOther: (date: string) =>
     `As long as possible is until the CA itself expires, on ${date}.`,
   keyKind: "Key",
-  keyKindChoice: { rsa: "RSA 2048", ecdsa: "ECC P-256" },
+  keyKindChoice: { "rsa-2048": "RSA 2048", "rsa-3072": "RSA 3072", "ecdsa-p384": "ECC P-384" },
   keyKindHint:
-    "RSA works with every device. ECC is smaller and faster, but some older devices cannot use it.",
-  keyKindIphones:
-    "iOS devices cannot connect to a VPN gateway with an ECC key, at least on iOS 17.2. RSA works.",
+    "Most devices take RSA 3072. RSA 2048 is for an older one that refuses it. ECC is smaller and faster, but many devices cannot use it.",
+  keyKindPhones:
+    "iOS and Android devices cannot connect to a VPN with an ECC key. RSA works.",
   p12Compatible: "Make the file for an older system",
   p12CompatibleHint:
     "Uses older, weaker encryption. Only for a device that refuses the file otherwise.",

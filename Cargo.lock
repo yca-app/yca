@@ -6522,6 +6522,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "time",
+ "x509-parser",
  "yca-core",
  "zeroize",
 ]

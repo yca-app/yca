@@ -6,8 +6,8 @@ use time::{Duration, OffsetDateTime};
 use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 use yca_core::device::CaRole;
 use yca_core::{
-    Attestation, Authority, Error, ExportFile, ExportForm, ExportSource, KeyPair, LeafProfile,
-    LeafRequest, P12Encryption, PKCS_ECDSA_P256_SHA256, Repack, Status, Store, export,
+    Attestation, Authority, Error, ExportFile, ExportForm, ExportSource, KeyKind, KeyPair,
+    LeafProfile, LeafRequest, P12Encryption, PKCS_ECDSA_P256_SHA256, Repack, Status, Store, export,
 };
 
 const ROOT_KEY: u32 = 1001;
@@ -1898,12 +1898,25 @@ fn issue_with_files(
     form: ExportForm,
     with_key: bool,
 ) -> (String, KeyPair) {
+    let device_key = key();
+    let serial = issue_with_key(pki, name, by, form, &device_key, with_key);
+    (serial, device_key)
+}
+
+/// The same, for a key that was made beforehand.
+fn issue_with_key(
+    pki: &mut Pki,
+    name: &str,
+    by: CaRole,
+    form: ExportForm,
+    device_key: &KeyPair,
+    with_key: bool,
+) -> String {
     let at = now();
     let request = LeafRequest::tls_server([name]).unwrap();
-    let device_key = key();
     let issued = match by {
-        CaRole::Root => pki.root.issue(&request, &device_key, at),
-        CaRole::Issuing => pki.issuing.issue(&request, &device_key, at),
+        CaRole::Root => pki.root.issue(&request, device_key, at),
+        CaRole::Issuing => pki.issuing.issue(&request, device_key, at),
     }
     .unwrap();
     let folder = pki.store.new_certificate_folder(name, None).unwrap();
@@ -1926,7 +1939,7 @@ fn issue_with_files(
     for file in &files {
         folder.write(file).unwrap();
     }
-    (serial, device_key)
+    serial
 }
 
 /// The names of the files in a certificate's folder, in order.
@@ -2498,6 +2511,54 @@ fn renew(pki: &mut Pki, serial: &str, opens: Option<&str>) -> Result<String, Err
         .serial
         .clone();
     Ok(serial)
+}
+
+#[test]
+fn every_kind_of_key_a_new_certificate_can_get_is_kept_repackaged_and_renewed() {
+    for kind in [KeyKind::Rsa2048, KeyKind::Rsa3072, KeyKind::EcdsaP384] {
+        let mut pki = pki();
+        let device_key = kind.generate().unwrap();
+        let name = "nas.home.example";
+        let serial = issue_with_key(
+            &mut pki,
+            name,
+            CaRole::Issuing,
+            ExportForm::Separate,
+            &device_key,
+            true,
+        );
+        let folder = pki.store.dir().join("certificates").join(name);
+        let key_file = || fs::read_to_string(folder.join("private-key.key")).unwrap();
+        assert_eq!(key_file(), device_key.serialize_pem(), "{kind:?}");
+
+        // Into one .p12 file and out of it again: the same key.
+        let into_one = Repack {
+            password: Some("correct horse"),
+            ..repack(ExportForm::Pkcs12)
+        };
+        pki.store.repackage(&serial, into_one).unwrap();
+        let out_again = Repack {
+            opens: Some("correct horse"),
+            ..repack(ExportForm::Separate)
+        };
+        pki.store.repackage(&serial, out_again).unwrap();
+        assert_eq!(key_file(), device_key.serialize_pem(), "{kind:?}");
+
+        // A renewal takes it along, and finds it belongs.
+        let renewed = renew(&mut pki, &serial, None).unwrap();
+        let record = pki.store.find(&renewed).unwrap().clone();
+        assert!(pki.store.has_key(&record), "{kind:?}");
+        assert_eq!(
+            fs::read_to_string(
+                pki.store
+                    .dir()
+                    .join("certificates/nas.home.example 2/private-key.key")
+            )
+            .unwrap(),
+            device_key.serialize_pem(),
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]

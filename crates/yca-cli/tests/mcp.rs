@@ -434,7 +434,7 @@ fn what_needs_a_signature_is_handed_to_the_window() {
             "names": ["alice@example.com"],
             "files": "p12",
             "days": 365,
-            "key": "ecdsa",
+            "key": "ecdsa-p384",
             "p12Compatible": true,
             "signWithRoot": false,
             "group": "Family",
@@ -956,18 +956,18 @@ fn a_workspace_that_is_no_path_is_not_taken_for_none() {
 }
 
 #[test]
-fn an_agent_is_told_what_iphones_make_of_a_vpn_gateway_with_an_ecdsa_key() {
+fn an_agent_is_told_what_phones_make_of_a_vpn_certificate_with_an_ecdsa_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace");
     workspace(&path);
     let socket = dir.path().join("agent.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
+    let mut listener = UnixListener::bind(&socket).unwrap();
     open_in_the_app(&socket, &path);
     let mut agent = Agent::start(&socket);
     let warned = |said: &Value| {
         said["warning"]
             .as_str()
-            .is_some_and(|w| w.contains("iPhone"))
+            .is_some_and(|w| w.contains("iPhone") && w.contains("Android"))
     };
 
     // The window says the request is up, and later how it ended.
@@ -984,68 +984,81 @@ fn an_agent_is_told_what_iphones_make_of_a_vpn_gateway_with_an_ecdsa_key() {
         )
         .unwrap();
     };
-    let gateway = |key: Option<&str>| {
-        let mut arguments = json!({ "profile": "ipsec-gateway", "names": ["vpn.home.example"] });
+    let asked = |profile: &str, key: Option<&str>| {
+        let name = match profile {
+            "ipsec-client" | "tls-client" => "alice@home.example",
+            _ => "vpn.home.example",
+        };
+        let mut arguments = json!({ "profile": profile, "names": [name] });
         if let Some(key) = key {
             arguments["key"] = json!(key);
         }
         arguments
     };
 
-    // No key named: the window gives a gateway its usual one.
+    // No key named: the window gives it the usual one.
     let window = std::thread::spawn(move || {
         let (mut stream, request) = shown(&listener);
-        ended(&mut stream, "ipsec-gateway", "rsa");
+        ended(&mut stream, "ipsec-gateway", "rsa-3072");
         (listener, request)
     });
-    let (failed, said) = agent.call("issue_certificate", gateway(None));
+    let (failed, said) = agent.call("issue_certificate", asked("ipsec-gateway", None));
     assert!(!failed, "{said}");
     assert_eq!(said["state"], "done");
     assert!(!warned(&said), "{said}");
-    let (listener, request) = window.join().unwrap();
+    let (back, request) = window.join().unwrap();
+    listener = back;
     assert_eq!(request["ask"]["key"], Value::Null);
 
     // ECDSA asked for: said while the person decides, and not once they
-    // have chosen RSA in the dialog after all.
-    let window = std::thread::spawn(move || {
-        let (stream, request) = shown(&listener);
-        (listener, stream, request)
-    });
-    let (failed, said) = agent.call("issue_certificate", gateway(Some("ecdsa")));
-    assert!(!failed, "{said}");
-    assert_eq!(said["state"], "waiting");
-    assert!(warned(&said), "{said}");
-    let (listener, mut stream, request) = window.join().unwrap();
-    assert_eq!(request["ask"]["key"], "ecdsa");
-    let id = said["request_id"].clone();
-    let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
-    assert!(!failed, "{said}");
-    assert!(warned(&said), "{said}");
-    ended(&mut stream, "ipsec-gateway", "rsa");
-    let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
-    assert!(!failed, "{said}");
-    assert_eq!(said["state"], "done");
-    assert!(!warned(&said), "{said}");
+    // have chosen RSA in the dialog after all. The name it had before
+    // 1.0.6 is taken for P-384.
+    for (profile, key) in [("ipsec-gateway", "ecdsa-p384"), ("ipsec-client", "ecdsa")] {
+        let window = std::thread::spawn(move || {
+            let (stream, request) = shown(&listener);
+            (listener, stream, request)
+        });
+        let (failed, said) = agent.call("issue_certificate", asked(profile, Some(key)));
+        assert!(!failed, "{said}");
+        assert_eq!(said["state"], "waiting");
+        assert!(warned(&said), "{profile}: {said}");
+        let (back, mut stream, request) = window.join().unwrap();
+        listener = back;
+        assert_eq!(request["ask"]["key"], "ecdsa-p384");
+        let id = said["request_id"].clone();
+        let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
+        assert!(!failed, "{said}");
+        assert!(warned(&said), "{said}");
+        ended(&mut stream, profile, "rsa-3072");
+        let (failed, said) = agent.call("wait_for_request", json!({ "request_id": id }));
+        assert!(!failed, "{said}");
+        assert_eq!(said["state"], "done");
+        assert!(!warned(&said), "{said}");
+    }
 
-    // Said of what was issued, whatever was asked for.
+    // Said of what was issued, whatever was asked for; and only of a VPN.
     let window = std::thread::spawn(move || {
-        let (mut stream, _) = shown(&listener);
-        ended(&mut stream, "ipsec-gateway", "ecdsa");
-        let (mut stream, _) = shown(&listener);
-        ended(&mut stream, "tls-server", "ecdsa");
+        for (profile, key) in [
+            ("ipsec-gateway", "ecdsa-p384"),
+            ("ipsec-client", "ecdsa-p384"),
+            ("tls-server", "ecdsa-p384"),
+            ("ipsec-gateway", "rsa-2048"),
+        ] {
+            let (mut stream, _) = shown(&listener);
+            ended(&mut stream, profile, key);
+        }
     });
-    let (failed, said) = agent.call("issue_certificate", gateway(None));
-    assert!(!failed, "{said}");
-    assert_eq!(said["state"], "done");
-    assert!(warned(&said), "{said}");
-    // Anything else takes an ECDSA key.
-    let (failed, said) = agent.call(
-        "issue_certificate",
-        json!({ "profile": "tls-server", "names": ["nas.home.example"], "key": "ecdsa" }),
-    );
-    assert!(!failed, "{said}");
-    assert_eq!(said["state"], "done");
-    assert!(!warned(&said), "{said}");
+    for (profile, expected) in [
+        ("ipsec-gateway", true),
+        ("ipsec-client", true),
+        ("tls-server", false),
+        ("ipsec-gateway", false),
+    ] {
+        let (failed, said) = agent.call("issue_certificate", asked(profile, None));
+        assert!(!failed, "{said}");
+        assert_eq!(said["state"], "done");
+        assert_eq!(warned(&said), expected, "{profile}: {said}");
+    }
     window.join().unwrap();
 
     // The agent can know it before it asks.
@@ -1056,11 +1069,11 @@ fn an_agent_is_told_what_iphones_make_of_a_vpn_gateway_with_an_ecdsa_key() {
         .iter()
         .find(|tool| tool["name"] == "issue_certificate")
         .unwrap();
-    let key = issue["inputSchema"]["properties"]["key"]["description"]
-        .as_str()
-        .unwrap();
+    let key = &issue["inputSchema"]["properties"]["key"];
+    assert_eq!(key["enum"], json!(["rsa-3072", "rsa-2048", "ecdsa-p384"]));
+    let about = key["description"].as_str().unwrap();
     assert!(
-        key.contains("ipsec-gateway") && key.contains("iPhone"),
-        "{key}"
+        about.contains("RSA 3072") && about.contains("iPhone") && about.contains("Android"),
+        "{about}"
     );
 }

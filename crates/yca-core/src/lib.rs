@@ -29,7 +29,7 @@ pub use export::{
     CERTIFICATE_FILE, ExportFile, ExportForm, ExportSource, FULLCHAIN_FILE, INTERMEDIATE_FILE,
     KEY_FILE, P12_FILE, P12Encryption, P12Options, export, key_from_p12, p12_encryption,
 };
-pub use profile::{LeafProfile, LeafRequest, is_hidden, with_hidden_shown};
+pub use profile::{KeyKind, LeafProfile, LeafRequest, is_hidden, with_hidden_shown};
 pub use rcgen::{
     KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, PublicKeyData,
     RsaKeySize, SignatureAlgorithm, SigningKey,

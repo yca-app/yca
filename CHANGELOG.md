@@ -2,11 +2,17 @@
 
 What changed in each release, written for the people who use the app. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 1.0.6 (2026-12-05)
+## 1.0.6 (2026-12-06)
+
+### Changed
+
+- **A new certificate gets an RSA 3072 key unless you choose another.** Under Options you can choose RSA 2048, RSA 3072 or ECC P-384. ECC P-256, which a new certificate got since 1.0.4, is no longer offered. In early December 2026 the NSA advised replacing elliptic curves other than P-384 and P-521, and Chrome announced that it will stop trusting CAs with P-256 keys. Both point to P-384 or to RSA of at least 3072 bits. More devices take RSA 3072 than P-384. Some older devices, such as some printers, server management cards and UPS network cards, refuse it: for them, choose RSA 2048. A certificate that is renewed keeps the key it has, so a certificate with a P-256 key needs a new certificate to get a new key.
+- **`yca` and agents name the keys in a new way.** The key of `yca issue --algorithm`, and the key an agent asks for, is `rsa-2048`, `rsa-3072` or `ecdsa-p384`, and `rsa-3072` is the default. The old names still work: `rsa` is RSA 2048, as before, and `ecdsa` is now P-384. `yca demo` makes its CAs with ECDSA P-384, as on a YubiKey, and its certificate with the key that is asked for.
+- **A new CA gets no P-256 key.** `yca init-root` and `yca init-issuing` no longer take `--key p256`. The app has always made CAs with P-384. A CA with a P-256 key that you already have keeps working.
 
 ### Fixed
 
-- **A certificate for a VPN gateway gets an RSA 2048 key again.** Since 1.0.4 it got an ECC P-256 key unless you chose RSA. iPhones and iPads with a VPN set up by hand in Settings do not connect to a gateway whose certificate has an ECC key, and do not say why; macOS and Windows connect. If you choose ECC P-256 for a VPN gateway, the window says so before you sign. Every other certificate still gets an ECC P-256 key. `yca issue --profile ipsec-gateway` makes an RSA key unless `--algorithm ecdsa` is given, and warns if it is. An agent that names no key gets RSA for a gateway too, and is told about iPhones and iPads if it asks for ECDSA. If iPhones or iPads are to connect to a gateway that got an ECC certificate, issue a new one for it.
+- **The window warns that iPhones, iPads and Android phones cannot use an ECC key for a VPN.** iPhones and iPads with a VPN set up by hand in Settings, and Android's built-in VPN client, do not connect with a VPN certificate that has an ECC key, and do not say why. Windows and macOS connect. If you choose ECC P-384 for a VPN gateway or a VPN client, the window says so before you sign. `yca issue` warns too, and an agent is told. If iPhones, iPads or Android phones connect to a VPN gateway that got an ECC P-256 certificate from 1.0.4 or 1.0.5, issue a new certificate for it with RSA.
 
 ## 1.0.5 (2026-12-01)
 
